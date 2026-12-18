@@ -122,8 +122,8 @@ function renderPage(descriptor: BuiltinPageDescriptor): string {
 <section class="card"><h2>接入配置</h2>
 <label class="inline"><input id="enabled" type="checkbox"> 启用此内置 MCP 服务器（启用并填写 Token 后才会向 WhaleLife 暴露工具）</label>
 <div class="grid">
-<div><label for="token">${esc(descriptor.tokenLabel)}</label><input id="token" type="password" autocomplete="off" placeholder="${esc(descriptor.tokenPlaceholder)}"><p id="tokenState" class="hint"></p><p class="hint">${esc(descriptor.tokenHint)}</p></div>
 <div><label for="url">${esc(descriptor.urlLabel)}</label><input id="url" type="text" placeholder="${esc(descriptor.urlPlaceholder)}"><p class="hint">${esc(descriptor.urlHint)}</p></div>
+<div><label for="token">${esc(descriptor.tokenLabel)}</label><input id="token" type="password" autocomplete="off" placeholder="${esc(descriptor.tokenPlaceholder)}"><p id="tokenState" class="hint"></p><p class="hint">${esc(descriptor.tokenHint)}</p></div>
 <div><label for="permissionMode">权限模式</label><select id="permissionMode"><option value="readonly">readonly · 只读</option><option value="modify">modify · 可新建/修改，禁用删除</option><option value="full">full · 全部（含删除）</option></select><p class="hint">${esc(descriptor.modeHint)}</p></div>
 <div><label for="timeoutSeconds">请求超时（秒）</label><input id="timeoutSeconds" type="number" min="1" max="3600" step="1"><p class="hint">单次上游 API 请求最长等待时间。</p></div>
 </div>
