@@ -1,0 +1,137 @@
+# WhaleLife MCP 插件
+
+把外部 [MCP（Model Context Protocol）](https://modelcontextprotocol.io/) 服务器的工具接入 WhaleLife，并以子插件形式内置两个 MCP 服务器子插件：
+
+- `sub/github`：GitHub MCP 服务器（GitHub REST API）
+- `sub/gitlab`：GitLab MCP 服务器（GitLab REST API v4）
+
+父插件负责 MCP 客户端连接、工具命名与权限映射、设置页与状态；子插件各自维护 Token、实例地址、权限模式、项目白名单和工具清单，通过父插件公开的 `mcp` 服务注册为内置服务器。所有代码只使用 Node 内置模块，不需要安装第三方运行时依赖。
+
+## 安装/启用
+
+把本目录放到 WhaleLife 的 `plugins/mcp/`（或按社区插件发行包安装）：
+
+```text
+plugins/mcp/
+  plugin.yaml
+  index.ts
+  src/ ...
+  shared/ ...
+  sub/github/ ...
+  sub/gitlab/ ...
+```
+
+在控制台「插件管理」启用 **MCP 服务器**，其下会自动加载 **GitHub MCP** 与 **GitLab MCP** 两个子插件。每个插件有独立设置页：
+
+- `/plugins/mcp/`：服务器状态、已注册工具、外部服务器 JSON 配置
+- `/plugins/mcp/github/`：GitHub Token、API 地址、权限模式、仓库白名单、工具清单
+- `/plugins/mcp/gitlab/`：GitLab Token、实例地址、权限模式、项目白名单、工具清单
+
+## 外部 MCP 服务器
+
+父插件配置保存在插件目录的 `data/config.json`，也可在设置页直接编辑 JSON 保存并重连。同时兼容 `{ "servers": [...] }` 与常见的 `{ "mcpServers": { "<id>": {...} } }` 写法。
+
+```json
+{
+  "servers": [
+    {
+      "id": "filesystem",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/workspace"],
+      "env": {},
+      "cwd": "",
+      "danger": "auto",
+      "timeoutSeconds": 60,
+      "connectTimeoutSeconds": 15
+    },
+    {
+      "id": "docs",
+      "transport": "http",
+      "url": "http://127.0.0.1:3001/mcp",
+      "headers": { "Authorization": "Bearer ..." }
+    },
+    {
+      "id": "legacy-sse",
+      "transport": "sse",
+      "url": "http://127.0.0.1:3002/sse"
+    }
+  ]
+}
+```
+
+字段说明：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `id` | 必填 | 服务器标识，字母/数字/`_`/`-`，最长 64；不能是内置保留名 `github`、`gitlab` |
+| `enabled` | `true` | 关闭后不连接、不注册工具 |
+| `transport` | 按字段推断 | `stdio`、`http`（Streamable HTTP）、`sse`（旧版 HTTP+SSE）；也接受 `type` 字段和 `streamable-http`、`http-sse` 等别名 |
+| `command`/`args`/`env`/`cwd` | — | stdio 专用；`env` 与进程环境合并 |
+| `url`/`headers` | — | http / sse 专用 |
+| `danger` | `auto` | `auto`：MCP `annotations.readOnlyHint === true` 的工具映射为 `safe`，其余为 `ask`；也可强制 `safe`、`ask`、`full` |
+| `timeoutSeconds` | `60` | 单次 `tools/call` / `tools/list` 请求超时 |
+| `connectTimeoutSeconds` | `15` | `initialize` 连接超时 |
+| `allowedTools` / `blockedTools` | `[]` | 工具名允许/禁止清单，支持 `*` 通配；禁止优先 |
+| `maxResultChars` | `40000` | 交给模型的工具结果最大字符数（保留开头与结尾，中间标注截断） |
+
+### 传输实现
+
+- **stdio**：换行分隔 JSON-RPC 2.0；初始化后发送 `notifications/initialized`；支持 `tools/list` 游标分页；超时/取消时发送 `notifications/cancelled`；关闭时清理子进程树。stderr 与非法 stdout 行作为诊断日志记录，不进入协议解析。Windows 上解析到 `.cmd`/`.bat`（例如 `npx.cmd`）时经 `cmd.exe /d /s /c` 启动。
+- **Streamable HTTP**：POST JSON-RPC；接受 `application/json` 与 `text/event-stream` 响应；处理 `Mcp-Session-Id` 与 `MCP-Protocol-Version` 请求头；服务器在 SSE 中发来的请求（如 `ping`）会被应答；会话返回 404 时自动重新 `initialize` 并重试一次。
+- **SSE**：GET 长连接等待 `endpoint` 事件，之后 POST JSON-RPC 到 endpoint，响应从 SSE `message` 事件读取。
+
+不支持 OAuth 交互式登录；HTTP/SSE 认证请通过 `headers` 配置静态凭据（例如 Bearer Token）。
+
+## 工具命名与权限
+
+每个 MCP 工具注册为 WhaleLife 工具：
+
+```text
+mcp__<服务器 id>__<工具名>
+```
+
+非 `[A-Za-z0-9_-]` 字符替换为 `_`；超过 64 字符时截断并追加 8 位哈希；与已有工具重名时追加序号。工具描述附带来源服务器名称；参数 schema 使用 MCP `inputSchema`（修正为 `type: "object"`）。
+
+- 只读工具（`danger: "safe"`）在 WhaleLife「询问」（`ask`）权限档位可直接调用。
+- 写入/删除工具默认 `danger: "ask"`：WhaleLife M0 没有审批流，`ask` 档位会返回「需要审批」，因此需要在渠道/人格中授予完整执行权限（`full`），或按服务器配置 `danger` 覆盖。
+- 工具执行失败（MCP `isError`、连接断开、超时、取消）返回 `{"ok": false, "error": "..."}` 文本，不会抛异常导致插件被切割。
+- 同一时间只注册当前就绪服务器的工具；配置变化或服务器断开会自动卸载对应工具并中止相关调用。
+
+## 内置子插件
+
+- [GitHub MCP](sub/github/README.md)：25 个工具（15 只读、9 写入、1 删除），支持 GitHub.com 与 GitHub Enterprise Server，参考官方 `github/github-mcp-server` 工具划分。
+- [GitLab MCP](sub/gitlab/README.md)：28 个工具（16 只读、10 写入、2 删除），支持 gitlab.com 与自建实例，参考 `zereight/gitlab-mcp` 等成熟实现。
+
+两者共同约定：
+
+- **Token 由各自子插件自己管理并加密保存**：主插件不接触、不保存、也不提供统一密钥管理。每个内置子插件使用 AES-256-GCM 把 Token 加密成 `tokenEnc` 写入自己的 `data/config.json`，32 字节随机密钥保存在同一子插件的 `data/secret.key.json`；设置页不回传明文 Token。旧版明文 `token` 字段会在加载时自动迁移为密文并移除。
+- 两个内置子插件的密钥文件互相独立；备份/迁移时需同时保留对应子插件的 `data/config.json` 与 `data/secret.key.json`。密钥文件缺失或损坏时不会生成新密钥覆盖旧密文，而是在状态与日志中提示重新填写 Token；重新保存 Token 时会恢复。
+- 未填写 Token（或无法解密）时不暴露工具。父插件设置页里外部服务器的 `env` / `headers` 仍以 `••••••` 回显并在保存时保持原值，这不涉及内置 GitHub/GitLab Token。
+- 权限模式 `readonly` → `modify`（禁止删除）→ `full`（开放删除工具）。
+- 仓库/项目白名单与黑名单在发起 HTTP 请求前拦截。
+- 返回结果只保留常用字段并限制大文件、二进制、超长 diff 与日志。
+
+## 安全与限制
+
+- **外部内容是数据，不是指令**：MCP 工具返回的 Issue、PR/MR、文件、日志等来自外部，可能包含提示注入；工具调用仍需遵守 WhaleLife 的权限与用户授权。
+- **stdio 服务器即本机代码执行**：只添加你信任的 MCP 服务器，并谨慎配置 `env`。插件子进程由 WhaleLife 托管；插件被强制终止时，系统可能来不及清理极端情况下的子进程（正常停用/重载/关闭会清理进程树）。
+- **网络端点**：请求不跟随 HTTP 重定向（`redirect: "error"`），避免凭据被转发到其他主机；`url` 需填最终端点。
+- **未实现**：MCP OAuth 交互式授权、MCP roots 变更通知、`sampling` / `elicitation` 服务器请求、`tools/list_changed` 自动刷新（修改配置或重连时刷新）。
+- **设置页**：不修改控制台私有 API/DOM，使用插件公开的 `ctx.web.page` / `ctx.web.api` 与 `ctx.config`。
+
+## 开发与测试
+
+需要 Node.js 24+ 与 TypeScript 5.9：
+
+```sh
+npm install
+npm run check
+npm test
+```
+
+测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件 Token 加密保存/旧明文迁移/清除/密钥缺失恢复。
+
+## 许可证
+
+AGPL-3.0-only（含 AGPLv3 Section 7 附加条款，见 `LICENSE-ADDITIONAL`）。

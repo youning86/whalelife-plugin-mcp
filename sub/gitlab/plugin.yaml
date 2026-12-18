@@ -1,0 +1,6 @@
+id: gitlab
+name: GitLab MCP
+description: 内置 GitLab MCP 服务器子插件：通过 GitLab Token 让 WhaleLife 查看与操作项目、Issue、Merge Request、分支、提交、文件、流水线与作业日志。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, mcp]

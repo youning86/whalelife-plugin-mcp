@@ -1,0 +1,9 @@
+id: mcp
+name: MCP 服务器
+description: 连接外部 MCP 服务器（stdio / Streamable HTTP / SSE），把工具注册给 WhaleLife；内置 GitHub、GitLab 两个子插件 MCP 服务器。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools]
+sub: [github, gitlab]
+console:
+  groupChildren: true

@@ -1,0 +1,19 @@
+{
+  "name": "whalelife-plugin-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WhaleLife 插件：MCP 客户端 + 内置 GitHub / GitLab MCP 服务器子插件",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.ts sub/*/tests/*.test.ts",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

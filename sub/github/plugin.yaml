@@ -1,0 +1,6 @@
+id: github
+name: GitHub MCP
+description: 内置 GitHub MCP 服务器子插件：通过 GitHub Token 让 WhaleLife 查看与操作仓库、Issue、PR、分支、提交、文件、Actions 与 Releases。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, mcp]
