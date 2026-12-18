@@ -362,8 +362,11 @@ function compactProject(raw: any): Record<string, any> | null {
     description: raw.description ?? null,
     default_branch: raw.default_branch ?? null,
     web_url: raw.web_url,
+    http_url_to_repo: raw.http_url_to_repo,
+    ssh_url_to_repo: raw.ssh_url_to_repo,
     visibility: raw.visibility,
     archived: raw.archived,
+    empty_repo: raw.empty_repo,
     star_count: raw.star_count,
     forks_count: raw.forks_count,
     open_issues_count: raw.open_issues_count,
@@ -632,6 +635,42 @@ async function projectBase(args: any, context: ToolContext): Promise<string> {
     throw new Error(`项目 ${id}（${fullPath || "未知路径"}）不在允许范围内（请检查 allowedProjects / blockedProjects）`);
   }
   throw new Error(`项目 ${id} 不在允许范围内（请检查 allowedProjects / blockedProjects）`);
+}
+
+function deriveProjectPath(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 100);
+  return slug || "project";
+}
+
+async function resolveCreateNamespace(
+  args: any,
+  context: ToolContext,
+): Promise<{ apiValue?: string; namespacePath: string }> {
+  const raw = optString(args, "namespaceId") ?? optString(args, "namespace");
+  if (!raw) {
+    const user = await context.api.request("GET", "/user");
+    const username = typeof user?.username === "string" ? user.username : "";
+    return { namespacePath: username };
+  }
+  const cleaned = raw.replace(/^\/+|\/+$/g, "");
+  if (/^\d+$/.test(cleaned)) {
+    if (policyRestricted(context.config)) {
+      try {
+        const namespace = await context.api.request("GET", `/namespaces/${encodeURIComponent(cleaned)}`);
+        const fullPath = typeof namespace?.full_path === "string" && namespace.full_path ? namespace.full_path : cleaned;
+        return { apiValue: cleaned, namespacePath: fullPath };
+      } catch (error) {
+        if (!/GitLab API 404/.test(errorMessage(error))) throw error;
+      }
+    }
+    return { apiValue: cleaned, namespacePath: cleaned };
+  }
+  return { apiValue: encodeSegment(cleaned), namespacePath: cleaned };
 }
 
 /* ================================ 工具定义 ================================ */
@@ -1027,24 +1066,70 @@ const GITLAB_TOOLS: GitlabToolSpec[] = [
   {
     name: "get_file_contents",
     title: "读取文件内容",
-    description: "读取仓库中文件的内容（UTF-8 文本内联，base64 自动解码），可指定 ref。",
+    description: "读取仓库中文件的内容（UTF-8 文本内联，base64 自动解码）；不传 ref 时自动使用项目默认分支。",
     kind: "read",
     inputSchema: {
       type: "object",
       properties: {
         project: PROJECT,
         filePath: { type: "string", description: "仓库内文件路径，例如 src/index.ts" },
-        ref: { type: "string", description: "分支、标签或提交 SHA（可选）" },
+        ref: { type: "string", description: "分支、标签或提交 SHA（可选；省略时用项目默认分支）" },
       },
       required: ["project", "filePath"],
     },
     handler: async (args, context) => {
       const base = await projectBase(args, context);
       const filePath = encodeFilePath(reqString(args, "filePath"));
+      let ref = optString(args, "ref");
+      if (!ref) {
+        const meta = await context.api.request("GET", base);
+        ref = typeof meta?.default_branch === "string" && meta.default_branch ? meta.default_branch : "main";
+      }
       const data = await context.api.request("GET", `${base}/repository/files/${filePath}`, {
-        query: { ref: optString(args, "ref") },
+        query: { ref },
       });
       return compactFile(data);
+    },
+  },
+  {
+    name: "create_project",
+    title: "新建项目",
+    description: "在指定群组/命名空间（或当前用户命名空间）下新建 GitLab 项目；可见性默认 private。",
+    kind: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "项目名称" },
+        path: { type: "string", description: "项目路径 slug（URL 中的名称，可选；默认由 name 生成）" },
+        namespaceId: { type: "string", description: "群组/命名空间 ID 或完整路径（如 whalelife_dudu）；省略则在当前用户名下创建" },
+        description: { type: "string", description: "项目描述（可选）" },
+        visibility: { type: "string", enum: ["private", "internal", "public"], description: "可见性，默认 private" },
+        initializeWithReadme: { type: "boolean", description: "是否初始化 README（默认否，便于直接推送已有仓库）" },
+      },
+      required: ["name"],
+    },
+    handler: async (args, context) => {
+      const name = reqString(args, "name");
+      const path = optString(args, "path") ?? deriveProjectPath(name);
+      if (!/^[A-Za-z0-9._-]+$/.test(path)) throw new Error("path 只能包含字母、数字、点、下划线和短横线");
+      const visibility = (optString(args, "visibility") ?? "private").toLowerCase();
+      if (!["private", "internal", "public"].includes(visibility)) {
+        throw new Error("visibility 只能是 private / internal / public");
+      }
+      const namespace = await resolveCreateNamespace(args, context);
+      const target = namespace.namespacePath ? `${namespace.namespacePath}/${path}` : path;
+      if (policyRestricted(context.config) && !projectAllowed(context.config, target)) {
+        throw new Error(`目标项目 ${target} 不在允许范围内（请检查 allowedProjects / blockedProjects）`);
+      }
+      const body = defined({
+        name,
+        path,
+        ...(namespace.apiValue ? { namespace_id: namespace.apiValue } : {}),
+        description: optText(args, "description"),
+        visibility,
+        initialize_with_readme: optBool(args, "initializeWithReadme") === true ? true : undefined,
+      });
+      return compactProject(await context.api.request("POST", "/projects", { body }));
     },
   },
   {

@@ -140,7 +140,8 @@ test("GitLab 工具暴露受 Token、权限模式与 allowed/blockedTools 控制
   cfg = normalizeGitlabConfig({ token: "tok", permissionMode: "modify" });
   const modifyTools = await server.listTools();
   const modifyNames = modifyTools.map((tool) => tool.name);
-  assert.equal(modifyNames.length, 26);
+  assert.equal(modifyNames.length, 27);
+  assert.ok(modifyNames.includes("create_project"));
   assert.ok(modifyNames.includes("create_issue"));
   assert.ok(modifyNames.includes("create_merge_request"));
   assert.ok(modifyNames.includes("run_pipeline"));
@@ -315,6 +316,16 @@ test("GitLab API 请求头、响应裁剪、读取工具、错误映射、超时
   assert.equal(file.json.content, "export {};\n");
   assert.equal(file.json.encoding, "utf-8");
   assert.equal(new URL(calls.at(-1)!.url).pathname, `/gitlab${PROJECT_PATH}/repository/files/src%2Findex.ts`);
+  // 不传 ref：先读取项目默认分支，再用默认分支取文件（GitLab API 要求必须带 ref）
+  const beforeDefault = calls.length;
+  const defaultFile = await callTool(server, "get_file_contents", { project: "group/proj", filePath: "src/index.ts" });
+  assert.equal(defaultFile.isError, false);
+  assert.equal(defaultFile.json.content, "export {};\n");
+  assert.equal(calls.length - beforeDefault, 2);
+  assert.equal(new URL(calls[beforeDefault].url).pathname, `/gitlab${PROJECT_PATH}`);
+  const defaultFileUrl = new URL(calls[beforeDefault + 1].url);
+  assert.equal(defaultFileUrl.pathname, `/gitlab${PROJECT_PATH}/repository/files/src%2Findex.ts`);
+  assert.equal(defaultFileUrl.searchParams.get("ref"), "main");
   const big = await callTool(server, "get_file_contents", { project: "group/proj", filePath: "src/index.ts", ref: "big" });
   assert.match(big.json.note, /文件过大/);
   const bin = await callTool(server, "get_file_contents", { project: "group/proj", filePath: "src/index.ts", ref: "bin" });
@@ -613,7 +624,7 @@ test("GitLab 写工具、文件新建/更新、删除与参数校验", async () 
 
 test("GitLab 工具清单与页面描述一致", () => {
   const specs = gitlabToolSpecs();
-  assert.equal(specs.length, 28);
+  assert.equal(specs.length, 29);
   assert.equal(new Set(specs.map((spec) => spec.name)).size, specs.length);
   for (const spec of specs) {
     assert.ok(spec.description.trim().length > 0);
@@ -624,6 +635,113 @@ test("GitLab 工具清单与页面描述一致", () => {
   assert.equal(described.length, specs.length);
   assert.equal(described.every((item) => item.available), true);
   assert.equal(described.filter((item) => item.kind === "read").length, 16);
-  assert.equal(described.filter((item) => item.kind === "write").length, 10);
+  assert.equal(described.filter((item) => item.kind === "write").length, 11);
   assert.equal(described.filter((item) => item.kind === "destructive").length, 2);
+});
+
+test("GitLab create_project：命名空间解析、路径派生、可见性与白名单拦截", async () => {
+  const { fn, calls } = fakeFetch((req) => {
+    if (req.method === "GET" && req.url.endsWith("/user")) {
+      return jsonRes({ id: 1, username: "alice", name: "Alice" });
+    }
+    if (req.method === "GET" && req.url.includes("/namespaces/75")) {
+      return jsonRes({ id: 75, full_path: "whalelife_dudu", kind: "group" });
+    }
+    if (req.method === "POST" && req.url.endsWith("/projects")) {
+      return jsonRes({
+        id: 99,
+        name: req.body.name,
+        path: req.body.path,
+        path_with_namespace: `whalelife_dudu/${req.body.path}`,
+        name_with_namespace: `whalelife_dudu / ${req.body.path}`,
+        description: req.body.description ?? null,
+        default_branch: null,
+        web_url: `http://gitlab.lan/whalelife_dudu/${req.body.path}`,
+        http_url_to_repo: `http://gitlab.lan/whalelife_dudu/${req.body.path}.git`,
+        ssh_url_to_repo: `ssh://git@gitlab.lan:9022/whalelife_dudu/${req.body.path}.git`,
+        visibility: req.body.visibility,
+        archived: false,
+        empty_repo: req.body.initialize_with_readme !== true,
+      });
+    }
+    return jsonRes({ message: "unexpected" }, 500);
+  });
+  let cfg = normalizeGitlabConfig({ token: "tok", permissionMode: "modify" });
+  const server = new GitlabServer({ getConfig: () => cfg, fetch: fn });
+
+  const created = await callTool(server, "create_project", {
+    name: "My Demo Project",
+    namespaceId: "whalelife_dudu",
+    visibility: "public",
+    description: "demo",
+    initializeWithReadme: true,
+  });
+  assert.equal(created.isError, false, created.text);
+  assert.equal(created.json.id, 99);
+  assert.equal(created.json.path, "my-demo-project");
+  assert.equal(created.json.http_url_to_repo, "http://gitlab.lan/whalelife_dudu/my-demo-project.git");
+  const post = calls.at(-1)!;
+  assert.equal(post.method, "POST");
+  assert.equal(new URL(post.url).pathname, "/api/v4/projects");
+  assert.deepEqual(post.body, {
+    name: "My Demo Project",
+    path: "my-demo-project",
+    namespace_id: "whalelife_dudu",
+    description: "demo",
+    visibility: "public",
+    initialize_with_readme: true,
+  });
+
+  // 不传 namespaceId：先查 /user，在个人命名空间创建；默认 private、无 README
+  const personal = await callTool(server, "create_project", { name: "Notes" });
+  assert.equal(personal.isError, false, personal.text);
+  assert.equal(calls.at(-2)!.url.endsWith("/user"), true);
+  assert.deepEqual(calls.at(-1)!.body, { name: "Notes", path: "notes", visibility: "private" });
+
+  // 白名单（按路径模式）：数字 namespace ID 先查 /namespaces/:id 得到完整路径再复核
+  cfg = normalizeGitlabConfig({
+    token: "tok",
+    permissionMode: "modify",
+    allowedProjects: ["whalelife_dudu/*"],
+    blockedProjects: ["whalelife_dudu/secret"],
+  });
+  const byNumeric = await callTool(server, "create_project", { name: "Demo", namespaceId: "75" });
+  assert.equal(byNumeric.isError, false, byNumeric.text);
+  assert.equal(calls.at(-2)!.url.endsWith("/namespaces/75"), true);
+  assert.equal(calls.at(-1)!.body.namespace_id, "75");
+
+  const beforeDenied = calls.length;
+  const deniedNamespace = await callTool(server, "create_project", { name: "Demo", namespaceId: "other" });
+  assert.equal(deniedNamespace.isError, true);
+  assert.match(deniedNamespace.text, /不在允许范围/);
+  assert.equal(calls.length, beforeDenied, "越界命名空间应在 POST 前拦截");
+
+  const deniedBlocked = await callTool(server, "create_project", { name: "Secret", namespaceId: "whalelife_dudu" });
+  assert.equal(deniedBlocked.isError, true);
+  assert.match(deniedBlocked.text, /不在允许范围/);
+  assert.equal(calls.length, beforeDenied);
+
+  // 白名单下在个人命名空间创建：需要解析 /user 用户名并校验
+  const personalCfg = normalizeGitlabConfig({ token: "tok", permissionMode: "modify", allowedProjects: ["alice/*"] });
+  const personalServer = new GitlabServer({ getConfig: () => personalCfg, fetch: fn });
+  const personalAllowed = await callTool(personalServer, "create_project", { name: "Test" });
+  assert.equal(personalAllowed.isError, false, personalAllowed.text);
+  assert.equal(calls.at(-2)!.url.endsWith("/user"), true);
+  assert.equal("namespace_id" in calls.at(-1)!.body, false);
+
+  // 参数校验
+  const badVisibility = await callTool(server, "create_project", { name: "X", namespaceId: "whalelife_dudu", visibility: "world" });
+  assert.equal(badVisibility.isError, true);
+  assert.match(badVisibility.text, /visibility/);
+  const badPath = await callTool(server, "create_project", { name: "X", path: "bad path", namespaceId: "whalelife_dudu" });
+  assert.equal(badPath.isError, true);
+  assert.match(badPath.text, /path/);
+
+  // readonly 模式不暴露 create_project
+  cfg = normalizeGitlabConfig({ token: "tok", permissionMode: "readonly" });
+  const readonlyServer = new GitlabServer({ getConfig: () => cfg, fetch: fn });
+  assert.equal((await readonlyServer.listTools()).some((tool: any) => tool.name === "create_project"), false);
+  const blocked = await callTool(readonlyServer, "create_project", { name: "X" });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.text, /不允许/);
 });

@@ -332,7 +332,7 @@ test("GitLab 子插件：独立密钥加密保存 Token、清除与缺失密钥�
   const restarted = makeCtx(snapshot);
   await applyGitlab(restarted.ctx);
   assert.equal((await restarted.server.status()).configured, true);
-  assert.equal((await restarted.server.listTools()).length, 26, "modify 模式暴露 26 个工具（不含 2 个删除工具）");
+  assert.equal((await restarted.server.listTools()).length, 27, "modify 模式暴露 27 个工具（不含 2 个删除工具）");
 
   const r2 = await callApi(restarted.apis.get("/plugins/mcp/gitlab/save"), {
     enabled: true,

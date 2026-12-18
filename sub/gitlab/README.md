@@ -37,7 +37,7 @@
 
 工具参数 `project` 可填数字项目 ID 或完整路径 `group/project`（嵌套组用 `group/sub/project`，也接受 URL 编码的 `group%2Fproject`）。当白名单写的是路径而调用传入的是数字 ID 时，会先查一次项目元数据用 `path_with_namespace` 复核。
 
-## 工具（28 个）
+## 工具（29 个）
 
 只读（`readOnlyHint: true`，WhaleLife「询问」档位可直接调用）：
 
@@ -45,10 +45,11 @@
 - `list_issues`、`get_issue`
 - `list_merge_requests`、`get_merge_request`、`list_merge_request_changes`
 - `list_pipelines`、`get_pipeline`、`get_job_log`
-- `list_branches`、`list_commits`、`get_commit`、`list_repository_tree`、`get_file_contents`
+- `list_branches`、`list_commits`、`get_commit`、`list_repository_tree`、`get_file_contents`（不传 `ref` 时自动使用项目默认分支）
 
 写入（`modify` / `full` 模式暴露，需要会话/渠道完整执行权限）：
 
+- `create_project`（在群组/命名空间下新建项目；可指定 `namespaceId`、`path`、`visibility`，默认 `private`）
 - `create_issue`、`update_issue`、`create_issue_note`
 - `create_merge_request`、`update_merge_request`、`merge_merge_request`、`create_merge_request_note`
 - `run_pipeline`、`create_branch`、`create_or_update_file`

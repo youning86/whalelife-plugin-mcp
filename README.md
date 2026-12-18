@@ -101,7 +101,7 @@ mcp__<服务器 id>__<工具名>
 ## 内置子插件
 
 - [GitHub MCP](sub/github/README.md)：25 个工具（15 只读、9 写入、1 删除），支持 GitHub.com 与 GitHub Enterprise Server，参考官方 `github/github-mcp-server` 工具划分。
-- [GitLab MCP](sub/gitlab/README.md)：28 个工具（16 只读、10 写入、2 删除），支持 gitlab.com 与自建实例，参考 `zereight/gitlab-mcp` 等成熟实现。
+- [GitLab MCP](sub/gitlab/README.md)：29 个工具（16 只读、11 写入、2 删除），支持 gitlab.com 与自建实例，参考 `zereight/gitlab-mcp` 等成熟实现；不传 `ref` 时自动使用项目默认分支。
 
 两者共同约定：
 
