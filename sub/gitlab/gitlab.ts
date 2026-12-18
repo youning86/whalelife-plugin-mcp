@@ -180,6 +180,19 @@ function optString(args: any, key: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** 命名空间参数：同时接受整数字符串、数字和路径字符串。 */
+function optIdentifier(args: any, key: string): string | undefined {
+  const raw = args?.[key];
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw)) throw new Error(`参数 ${key} 必须是合法的整数 ID 或字符串路径`);
+    return String(raw);
+  }
+  if (typeof raw !== "string") throw new Error(`参数 ${key} 必须是字符串或整数`);
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function reqInt(args: any, key: string, min = 1): number {
   const raw = args?.[key];
   const value = typeof raw === "number" ? raw : typeof raw === "string" && /^-?\d+$/.test(raw.trim()) ? Number(raw) : NaN;
@@ -647,11 +660,43 @@ function deriveProjectPath(name: string): string {
   return slug || "project";
 }
 
+async function lookupNamespacePath(
+  path: string,
+  context: ToolContext,
+): Promise<{ id: number; fullPath: string }> {
+  try {
+    const namespace = await context.api.request("GET", `/namespaces/${encodeSegment(path)}`);
+    const id = Number(namespace?.id);
+    if (isRecord(namespace) && Number.isSafeInteger(id) && id > 0) {
+      return {
+        id,
+        fullPath: typeof namespace.full_path === "string" && namespace.full_path ? namespace.full_path : path,
+      };
+    }
+  } catch (error) {
+    if (!/GitLab API 404/.test(errorMessage(error))) throw error;
+  }
+  // 兼容部分版本 /namespaces/:path 不可用的情况：用搜索列表做完整路径精确匹配。
+  const items = await context.api.request("GET", "/namespaces", {
+    query: { search: path, per_page: 100 },
+  });
+  if (Array.isArray(items)) {
+    const match = items.find(
+      (item) => isRecord(item) && typeof item.full_path === "string" && item.full_path.toLowerCase() === path.toLowerCase(),
+    );
+    const id = Number(match?.id);
+    if (match && Number.isSafeInteger(id) && id > 0) {
+      return { id, fullPath: match.full_path };
+    }
+  }
+  throw new Error(`找不到命名空间：${path}`);
+}
+
 async function resolveCreateNamespace(
   args: any,
   context: ToolContext,
-): Promise<{ apiValue?: string; namespacePath: string }> {
-  const raw = optString(args, "namespaceId") ?? optString(args, "namespace");
+): Promise<{ apiValue?: number; namespacePath: string }> {
+  const raw = optIdentifier(args, "namespaceId") ?? optIdentifier(args, "namespace");
   if (!raw) {
     const user = await context.api.request("GET", "/user");
     const username = typeof user?.username === "string" ? user.username : "";
@@ -659,18 +704,22 @@ async function resolveCreateNamespace(
   }
   const cleaned = raw.replace(/^\/+|\/+$/g, "");
   if (/^\d+$/.test(cleaned)) {
+    const id = Number(cleaned);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`无效的命名空间 ID：${cleaned}`);
     if (policyRestricted(context.config)) {
       try {
-        const namespace = await context.api.request("GET", `/namespaces/${encodeURIComponent(cleaned)}`);
-        const fullPath = typeof namespace?.full_path === "string" && namespace.full_path ? namespace.full_path : cleaned;
-        return { apiValue: cleaned, namespacePath: fullPath };
+        const namespace = await context.api.request("GET", `/namespaces/${id}`);
+        const fullPath = typeof namespace?.full_path === "string" && namespace.full_path ? namespace.full_path : String(id);
+        return { apiValue: id, namespacePath: fullPath };
       } catch (error) {
         if (!/GitLab API 404/.test(errorMessage(error))) throw error;
       }
     }
-    return { apiValue: cleaned, namespacePath: cleaned };
+    return { apiValue: id, namespacePath: String(id) };
   }
-  return { apiValue: encodeSegment(cleaned), namespacePath: cleaned };
+  // GitLab POST /projects 的 namespace_id 只接受数字 ID，路径必须先解析成 ID。
+  const resolved = await lookupNamespacePath(cleaned, context);
+  return { apiValue: resolved.id, namespacePath: resolved.fullPath };
 }
 
 /* ================================ 工具定义 ================================ */
@@ -1101,7 +1150,7 @@ const GITLAB_TOOLS: GitlabToolSpec[] = [
       properties: {
         name: { type: "string", description: "项目名称" },
         path: { type: "string", description: "项目路径 slug（URL 中的名称，可选；默认由 name 生成）" },
-        namespaceId: { type: "string", description: "群组/命名空间 ID 或完整路径（如 whalelife_dudu）；省略则在当前用户名下创建" },
+        namespaceId: { type: "string", description: "群组/命名空间数字 ID 或完整路径（如 whalelife_dudu）；传路径会自动解析为数字 ID；省略则在当前用户名下创建" },
         description: { type: "string", description: "项目描述（可选）" },
         visibility: { type: "string", enum: ["private", "internal", "public"], description: "可见性，默认 private" },
         initializeWithReadme: { type: "boolean", description: "是否初始化 README（默认否，便于直接推送已有仓库）" },
@@ -1124,7 +1173,7 @@ const GITLAB_TOOLS: GitlabToolSpec[] = [
       const body = defined({
         name,
         path,
-        ...(namespace.apiValue ? { namespace_id: namespace.apiValue } : {}),
+        ...(namespace.apiValue !== undefined ? { namespace_id: namespace.apiValue } : {}),
         description: optText(args, "description"),
         visibility,
         initialize_with_readme: optBool(args, "initializeWithReadme") === true ? true : undefined,

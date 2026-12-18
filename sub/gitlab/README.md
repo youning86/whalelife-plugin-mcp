@@ -49,7 +49,7 @@
 
 写入（`modify` / `full` 模式暴露，需要会话/渠道完整执行权限）：
 
-- `create_project`（在群组/命名空间下新建项目；可指定 `namespaceId`、`path`、`visibility`，默认 `private`）
+- `create_project`（在群组/命名空间下新建项目；可指定 `namespaceId`、`path`、`visibility`，默认 `private`。`namespaceId` 可传数字 ID 或完整路径，传路径时会先解析成数字命名空间 ID 再做白名单校验和创建）
 - `create_issue`、`update_issue`、`create_issue_note`
 - `create_merge_request`、`update_merge_request`、`merge_merge_request`、`create_merge_request_note`
 - `run_pipeline`、`create_branch`、`create_or_update_file`

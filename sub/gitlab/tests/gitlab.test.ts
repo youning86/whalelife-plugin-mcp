@@ -644,8 +644,19 @@ test("GitLab create_project：命名空间解析、路径派生、可见性与�
     if (req.method === "GET" && req.url.endsWith("/user")) {
       return jsonRes({ id: 1, username: "alice", name: "Alice" });
     }
-    if (req.method === "GET" && req.url.includes("/namespaces/75")) {
-      return jsonRes({ id: 75, full_path: "whalelife_dudu", kind: "group" });
+    if (req.method === "GET" && req.url.includes("/namespaces?")) {
+      const search = new URL(req.url).searchParams.get("search") || "";
+      if (search === "searchonly") return jsonRes([{ id: 77, full_path: "searchonly", kind: "group" }]);
+      return jsonRes([]);
+    }
+    if (req.method === "GET" && req.url.includes("/namespaces/")) {
+      const raw = req.url.split("/namespaces/")[1].split("?")[0];
+      const nsPath = decodeURIComponent(raw);
+      if (nsPath === "75" || nsPath === "whalelife_dudu") {
+        return jsonRes({ id: 75, full_path: "whalelife_dudu", kind: "group" });
+      }
+      if (nsPath === "other") return jsonRes({ id: 88, full_path: "other", kind: "group" });
+      return jsonRes({ message: "404 Namespace Not Found" }, 404);
     }
     if (req.method === "POST" && req.url.endsWith("/projects")) {
       return jsonRes({
@@ -680,13 +691,14 @@ test("GitLab create_project：命名空间解析、路径派生、可见性与�
   assert.equal(created.json.id, 99);
   assert.equal(created.json.path, "my-demo-project");
   assert.equal(created.json.http_url_to_repo, "http://gitlab.lan/whalelife_dudu/my-demo-project.git");
+  assert.equal(new URL(calls.at(-2)!.url).pathname, "/api/v4/namespaces/whalelife_dudu");
   const post = calls.at(-1)!;
   assert.equal(post.method, "POST");
   assert.equal(new URL(post.url).pathname, "/api/v4/projects");
   assert.deepEqual(post.body, {
     name: "My Demo Project",
     path: "my-demo-project",
-    namespace_id: "whalelife_dudu",
+    namespace_id: 75,
     description: "demo",
     visibility: "public",
     initialize_with_readme: true,
@@ -708,18 +720,40 @@ test("GitLab create_project：命名空间解析、路径派生、可见性与�
   const byNumeric = await callTool(server, "create_project", { name: "Demo", namespaceId: "75" });
   assert.equal(byNumeric.isError, false, byNumeric.text);
   assert.equal(calls.at(-2)!.url.endsWith("/namespaces/75"), true);
-  assert.equal(calls.at(-1)!.body.namespace_id, "75");
+  assert.equal(calls.at(-1)!.body.namespace_id, 75);
 
-  const beforeDenied = calls.length;
+  // namespaceId 传数字类型也能工作
+  const byNumericType = await callTool(server, "create_project", { name: "Demo2", namespaceId: 75 });
+  assert.equal(byNumericType.isError, false, byNumericType.text);
+  assert.equal(calls.at(-1)!.body.namespace_id, 75);
+
+  const postsBeforeDenied = calls.filter((call) => call.method === "POST").length;
   const deniedNamespace = await callTool(server, "create_project", { name: "Demo", namespaceId: "other" });
   assert.equal(deniedNamespace.isError, true);
   assert.match(deniedNamespace.text, /不在允许范围/);
-  assert.equal(calls.length, beforeDenied, "越界命名空间应在 POST 前拦截");
+  assert.equal(new URL(calls.at(-1)!.url).pathname, "/api/v4/namespaces/other");
+  assert.equal(calls.filter((call) => call.method === "POST").length, postsBeforeDenied, "越界命名空间应在 POST 前拦截");
 
   const deniedBlocked = await callTool(server, "create_project", { name: "Secret", namespaceId: "whalelife_dudu" });
   assert.equal(deniedBlocked.isError, true);
   assert.match(deniedBlocked.text, /不在允许范围/);
-  assert.equal(calls.length, beforeDenied);
+  assert.equal(calls.filter((call) => call.method === "POST").length, postsBeforeDenied);
+
+  // /namespaces/:path 404 时回退到 /namespaces?search= 精确匹配完整路径
+  const searchCfg = normalizeGitlabConfig({ token: "tok", permissionMode: "modify", allowedProjects: ["searchonly/*"] });
+  const searchServer = new GitlabServer({ getConfig: () => searchCfg, fetch: fn });
+  const bySearch = await callTool(searchServer, "create_project", { name: "FromSearch", namespaceId: "searchonly" });
+  assert.equal(bySearch.isError, false, bySearch.text);
+  assert.equal(new URL(calls.at(-2)!.url).pathname, "/api/v4/namespaces");
+  assert.equal(new URL(calls.at(-2)!.url).searchParams.get("search"), "searchonly");
+  assert.equal(calls.at(-1)!.body.namespace_id, 77);
+
+  // 找不到命名空间时报明确错误，不发 POST
+  const postsBeforeMissing = calls.filter((call) => call.method === "POST").length;
+  const missing = await callTool(server, "create_project", { name: "X", namespaceId: "missing" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /找不到命名空间/);
+  assert.equal(calls.filter((call) => call.method === "POST").length, postsBeforeMissing);
 
   // 白名单下在个人命名空间创建：需要解析 /user 用户名并校验
   const personalCfg = normalizeGitlabConfig({ token: "tok", permissionMode: "modify", allowedProjects: ["alice/*"] });
