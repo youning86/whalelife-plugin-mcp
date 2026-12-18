@@ -141,7 +141,7 @@ export async function apply(ctx: PluginContext, options: { fetch?: FetchLike } =
       {
         key: "privateKey",
         label: "GitHub App 私钥（PEM）",
-        placeholder: "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----",
+        placeholder: "粘贴 GitHub 下载的 .pem 私钥完整内容",
         hint: "在 GitHub App 设置页生成并下载私钥，粘贴完整 PEM 内容；私钥由本子插件加密保存在 data/config.json，不回传页面。",
         kind: "secret-textarea",
         hasKey: "hasPrivateKey",

@@ -99,7 +99,7 @@ export function validateGithubPrivateKey(pem: string): void {
     const key = createPrivateKey({ key: pem, format: "pem" });
     if (key.asymmetricKeyType !== "rsa") throw new Error("not rsa");
   } catch {
-    throw new Error("GitHub App 私钥无效：请填写 GitHub 下载的 RSA PEM 私钥（-----BEGIN RSA PRIVATE KEY----- 或 -----BEGIN PRIVATE KEY-----）");
+    throw new Error("GitHub App 私钥无效：请填写 GitHub 下载的 RSA PEM 私钥（完整内容应以 -----BEGIN 开头、-----END 结尾）");
   }
 }
 
