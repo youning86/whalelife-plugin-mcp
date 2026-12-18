@@ -5,7 +5,7 @@
 - `sub/github`：GitHub MCP 服务器（GitHub REST API）
 - `sub/gitlab`：GitLab MCP 服务器（GitLab REST API v4）
 
-父插件负责 MCP 客户端连接、工具命名与权限映射、设置页与状态；子插件各自维护 Token、实例地址、权限模式、项目白名单和工具清单，通过父插件公开的 `mcp` 服务注册为内置服务器。所有代码只使用 Node 内置模块，不需要安装第三方运行时依赖。
+父插件负责 MCP 客户端连接、工具命名与权限映射、设置页与状态；子插件各自维护令牌、实例地址、权限模式、项目白名单和工具清单，通过父插件公开的 `mcp` 服务注册为内置服务器。所有代码只使用 Node 内置模块，不需要安装第三方运行时依赖。
 
 ## 安装/启用
 
@@ -24,8 +24,8 @@ plugins/mcp/
 在控制台「插件管理」启用 **MCP 服务器**，其下会自动加载 **GitHub MCP** 与 **GitLab MCP** 两个子插件。每个插件有独立设置页：
 
 - `/plugins/mcp/`：服务器状态、已注册工具、外部服务器 JSON 配置
-- `/plugins/mcp/github/`：GitHub Token、API 地址、权限模式、仓库白名单、工具清单
-- `/plugins/mcp/gitlab/`：GitLab Token、实例地址、权限模式、项目白名单、工具清单
+- `/plugins/mcp/github/`：GitHub 令牌、API 地址、权限模式、仓库白名单、工具清单
+- `/plugins/mcp/gitlab/`：GitLab 令牌、实例地址、权限模式、项目白名单、工具清单
 
 ## 外部 MCP 服务器
 
@@ -81,7 +81,7 @@ plugins/mcp/
 - **Streamable HTTP**：POST JSON-RPC；接受 `application/json` 与 `text/event-stream` 响应；处理 `Mcp-Session-Id` 与 `MCP-Protocol-Version` 请求头；服务器在 SSE 中发来的请求（如 `ping`）会被应答；会话返回 404 时自动重新 `initialize` 并重试一次。
 - **SSE**：GET 长连接等待 `endpoint` 事件，之后 POST JSON-RPC 到 endpoint，响应从 SSE `message` 事件读取。
 
-不支持 OAuth 交互式登录；HTTP/SSE 认证请通过 `headers` 配置静态凭据（例如 Bearer Token）。
+不支持 OAuth 交互式登录；HTTP/SSE 认证请通过 `headers` 配置静态凭据（例如 Bearer 令牌）。
 
 ## 工具命名与权限
 
@@ -105,9 +105,9 @@ mcp__<服务器 id>__<工具名>
 
 两者共同约定：
 
-- **Token 由各自子插件自己管理并加密保存**：主插件不接触、不保存、也不提供统一密钥管理。每个内置子插件使用 AES-256-GCM 把 Token 加密成 `tokenEnc` 写入自己的 `data/config.json`，32 字节随机密钥保存在同一子插件的 `data/secret.key.json`；设置页不回传明文 Token。旧版明文 `token` 字段会在加载时自动迁移为密文并移除。
-- 两个内置子插件的密钥文件互相独立；备份/迁移时需同时保留对应子插件的 `data/config.json` 与 `data/secret.key.json`。密钥文件缺失或损坏时不会生成新密钥覆盖旧密文，而是在状态与日志中提示重新填写 Token；重新保存 Token 时会恢复。
-- 未填写 Token（或无法解密）时不暴露工具。父插件设置页里外部服务器的 `env` / `headers` 仍以 `••••••` 回显并在保存时保持原值，这不涉及内置 GitHub/GitLab Token。
+- **令牌由各自子插件自己管理并加密保存**：主插件不接触、不保存、也不提供统一密钥管理。每个内置子插件使用 AES-256-GCM 把令牌加密成 `tokenEnc` 写入自己的 `data/config.json`，32 字节随机密钥保存在同一子插件的 `data/secret.key.json`；设置页不回传明文令牌。旧版明文 `token` 字段会在加载时自动迁移为密文并移除。
+- 两个内置子插件的密钥文件互相独立；备份/迁移时需同时保留对应子插件的 `data/config.json` 与 `data/secret.key.json`。密钥文件缺失或损坏时不会生成新密钥覆盖旧密文，而是在状态与日志中提示重新填写令牌；重新保存令牌时会恢复。
+- 未填写令牌（或无法解密）时不暴露工具。父插件设置页里外部服务器的 `env` / `headers` 仍以 `••••••` 回显并在保存时保持原值，这不涉及内置 GitHub/GitLab 令牌。
 - 权限模式 `readonly` → `modify`（禁止删除）→ `full`（开放删除工具）。
 - 仓库/项目白名单与黑名单在发起 HTTP 请求前拦截。
 - 返回结果只保留常用字段并限制大文件、二进制、超长 diff 与日志。
@@ -130,7 +130,7 @@ npm run check
 npm test
 ```
 
-测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件 Token 加密保存/旧明文迁移/清除/密钥缺失恢复。
+测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件令牌加密保存/旧明文迁移/清除/密钥缺失恢复。
 
 ## 许可证
 

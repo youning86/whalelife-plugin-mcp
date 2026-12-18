@@ -4,8 +4,8 @@
  */
 /**
  * 内置 GitLab MCP 服务器子插件入口。
- * GitLab Token 由本子插件自己管理：data/config.json 只保存 AES-256-GCM 密文 tokenEnc，
- * 加密密钥独立保存在 data/secret.key.json；主插件不接触、不保存 Token。
+ * GitLab 令牌由本子插件自己管理：data/config.json 只保存 AES-256-GCM 密文 tokenEnc，
+ * 加密密钥独立保存在 data/secret.key.json；主插件不接触、不保存令牌。
  */
 import type { PluginContext } from "../../shared/context.ts";
 import { MCP_SERVICE, type McpService } from "../../shared/contract.ts";
@@ -54,16 +54,16 @@ export async function apply(ctx: PluginContext): Promise<void> {
       cfg = { ...cfg, token: await vault.decrypt(encryptedToken) };
     } catch (error) {
       secretError = errorMessage(error);
-      ctx.logger.warn("GitLab Token 解密失败，请重新填写并保存", { error: secretError });
+      ctx.logger.warn("GitLab 令牌解密失败，请重新填写并保存", { error: secretError });
     }
   } else if (legacyToken) {
     // 兼容旧版明文 token：加载时自动迁移为加密保存，并移除明文。
     cfg = { ...cfg, token: legacyToken };
     try {
       await persist(cfg);
-      ctx.logger.info("GitLab Token 已从旧版明文迁移为加密保存");
+      ctx.logger.info("GitLab 令牌已从旧版明文迁移为加密保存");
     } catch (error) {
-      ctx.logger.warn("迁移旧版 GitLab 明文 Token 失败，将在下次保存时重试", { error: errorMessage(error) });
+      ctx.logger.warn("迁移旧版 GitLab 明文令牌失败，将在下次保存时重试", { error: errorMessage(error) });
     }
   }
 
@@ -98,14 +98,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
     title: "GitLab MCP",
     basePath: BASE,
     intro:
-      "内置 GitLab MCP 服务器子插件：用 GitLab Token 通过 REST API v4 查看和操作项目、Issue、Merge Request、分支、提交、文件、流水线与作业日志。Token 由本子插件加密保存。",
+      "内置 GitLab MCP 服务器子插件：用 GitLab 令牌通过 REST API v4 查看和操作项目、Issue、Merge Request、分支、提交、文件、流水线与作业日志。令牌由本子插件加密保存。",
     urlLabel: "GitLab 地址",
     urlKey: "gitlabUrl",
     urlPlaceholder: "https://gitlab.com",
     urlHint: "gitlab.com 或自建实例根地址（可带 /gitlab 子路径），会自动拼接 /api/v4；也可直接填到 /api/v4。",
-    tokenLabel: "GitLab Token",
+    tokenLabel: "GitLab 令牌",
     tokenPlaceholder: "glpat-...",
-    tokenHint: "建议用 Personal / Project Access Token，只授予 api 或 read_api 等所需 scope；Token 由本子插件加密保存在 data/config.json，不回传页面。",
+    tokenHint: "建议用个人或项目访问令牌，只授予 api 或 read_api 等所需 scope；令牌由本子插件加密保存在 data/config.json，不回传页面。",
     allowLabel: "允许的项目（allowedProjects）",
     allowKey: "allowedProjects",
     allowHint: "每行一个项目路径模式（如 group/*）或数字项目 ID，支持 * 通配；留空表示不限制。传入数字 ID 而白名单写路径时会查一次项目元数据复核。",

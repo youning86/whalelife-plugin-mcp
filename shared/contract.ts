@@ -61,7 +61,7 @@ export type BuiltinServerInfo = {
 export type BuiltinServerStatus = {
   /** 子插件配置里的启用开关。 */
   enabled: boolean;
-  /** 是否已具备运行条件（例如已填写 Token）；未就绪时父插件不暴露工具。 */
+  /** 是否已具备运行条件（例如已填写令牌）；未就绪时父插件不暴露工具。 */
   configured: boolean;
   /** 给设置页/总览页看的摘要。 */
   detail?: string;

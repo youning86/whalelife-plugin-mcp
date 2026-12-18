@@ -624,7 +624,7 @@ const GITHUB_TOOLS: GithubToolSpec[] = [
   {
     name: "get_me",
     title: "获取当前 GitHub 用户",
-    description: "返回当前 Token 对应的 GitHub 用户信息。",
+    description: "返回当前令牌对应的 GitHub 用户信息。",
     kind: "read",
     inputSchema: { type: "object", properties: {} },
     handler: async (_args, { api }) => compactUser(await api.request("GET", "/user")),
@@ -1332,11 +1332,11 @@ export class GithubServer implements BuiltinMcpServer {
         return {
           enabled: true,
           configured: false,
-          detail: "已保存的 GitHub Token 无法解密，请重新填写并保存",
+          detail: "已保存的 GitHub 令牌无法解密，请重新填写并保存",
           error: secretError,
         };
       }
-      return { enabled: true, configured: false, detail: "尚未填写 GitHub Token；填写并保存后才会向 WhaleLife 暴露工具" };
+      return { enabled: true, configured: false, detail: "尚未填写 GitHub 令牌；填写并保存后才会向 WhaleLife 暴露工具" };
     }
     return {
       enabled: true,
@@ -1349,7 +1349,7 @@ export class GithubServer implements BuiltinMcpServer {
     return githubToolSpecs().map((spec) => {
       let reason: string | undefined;
       if (!config.enabled) reason = "子插件已停用";
-      else if (!config.token) reason = this.#getSecretError?.() ? "Token 无法解密，请重新填写" : "尚未配置 Token";
+      else if (!config.token) reason = this.#getSecretError?.() ? "令牌无法解密，请重新填写" : "尚未配置令牌";
       else if (!githubModeAllows(config.permissionMode, spec.kind)) reason = `权限模式 ${config.permissionMode} 不允许`;
       else if (!isToolListed(config.allowedTools, config.blockedTools, spec.name)) reason = "被工具清单过滤";
       return {
@@ -1392,8 +1392,8 @@ export class GithubServer implements BuiltinMcpServer {
       if (!config.token) {
         return mcpError(
           this.#getSecretError?.()
-            ? "已保存的 GitHub Token 无法解密，请先在 GitHub 子插件页重新填写并保存"
-            : "尚未配置 GitHub Token，请先在 GitHub 子插件页填写并保存",
+            ? "已保存的 GitHub 令牌无法解密，请先在 GitHub 子插件页重新填写并保存"
+            : "尚未配置 GitHub 令牌，请先在 GitHub 子插件页填写并保存",
         );
       }
       const spec = githubToolSpecs().find((item) => item.name === name);
@@ -1420,7 +1420,7 @@ export class GithubServer implements BuiltinMcpServer {
   async testConnection(signal?: AbortSignal): Promise<{ ok: boolean; detail?: string; error?: string }> {
     const config = this.#getConfig();
     if (!config.enabled) return { ok: false, error: "子插件已停用" };
-    if (!config.token) return { ok: false, error: "请先填写并保存 GitHub Token" };
+    if (!config.token) return { ok: false, error: "请先填写并保存 GitHub 令牌" };
     try {
       const api = new GithubApi(config, this.#fetch, signal);
       const user = await api.request("GET", "/user");

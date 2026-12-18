@@ -5,28 +5,28 @@
 ## 使用
 
 1. 在 WhaleLife 插件管理里启用父插件 **MCP 服务器**，打开它下面的 **GitLab MCP** 子插件页（`/plugins/mcp/gitlab/`）。
-2. 填写 GitLab Token 并保存：
+2. 填写 GitLab 令牌并保存：
    - gitlab.com 的地址保持 `https://gitlab.com`；
    - 自建实例填根地址（如 `https://gitlab.example.com` 或带子路径的 `https://example.com/gitlab`），插件会自动拼接 `/api/v4`；
-   - Token 通过 `PRIVATE-TOKEN` 请求头发送，建议使用 Personal / Project Access Token，只授予需要的 scope。
+   - 令牌通过 `PRIVATE-TOKEN` 请求头发送；建议使用个人访问令牌或项目访问令牌，只授予需要的 scope。
 3. 点击「测试连接」验证，然后开启会话/渠道的完整执行权限以调用写入工具。
 
-Token 由本子插件自己管理并加密保存（主插件不接触 Token）：
+令牌由本子插件自己管理并加密保存（主插件不接触令牌）：
 
-- `data/config.json` 只保存密文字段 `tokenEnc`（AES-256-GCM），不保存明文 Token；
+- `data/config.json` 只保存密文字段 `tokenEnc`（AES-256-GCM），不保存明文令牌；
 - 32 字节随机密钥独立保存在 `data/secret.key.json`（每个子插件各自一份）；
 - 旧版配置中的明文 `token` 在加载时自动迁移为密文并删除明文字段；
-- 设置页不回传明文 Token；清除 Token 会同时移除 `tokenEnc`；
-- 密钥文件丢失或损坏时，不会生成新密钥覆盖旧密文，状态/日志会提示 Token 无法解密；重新在设置页填写并保存 Token 即可恢复（会创建新的密钥文件）。备份/迁移请同时保留 `data/config.json` 与 `data/secret.key.json`。
+- 设置页不回传明文令牌；清除令牌会同时移除 `tokenEnc`；
+- 密钥文件丢失或损坏时，不会生成新密钥覆盖旧密文，状态/日志会提示令牌无法解密；重新在设置页填写并保存令牌即可恢复（会创建新的密钥文件）。备份/迁移请同时保留 `data/config.json` 与 `data/secret.key.json`。
 
-未填写 Token 或关闭启用开关时，不会向 WhaleLife 暴露任何工具。
+未填写令牌或关闭启用开关时，不会向 WhaleLife 暴露任何工具。
 
 ## 配置
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 关闭后不注册工具，也不允许调用 |
-| `token` | 空 | GitLab PAT；Token 为空时视为未就绪 |
+| `token` | 空 | GitLab 访问令牌（PAT）；令牌为空时视为未就绪 |
 | `gitlabUrl` | `https://gitlab.com` | 实例根地址；带 `/api/v4` 会被规范化为根地址 |
 | `permissionMode` | `modify` | `readonly` 只读；`modify` 读写但禁用 `delete_branch` / `delete_file`；`full` 额外开放这两个删除工具 |
 | `allowedProjects` | `[]` | 项目白名单：完整路径（`group/project`）、支持 `*` 的模式或数字项目 ID；留空表示不限制 |

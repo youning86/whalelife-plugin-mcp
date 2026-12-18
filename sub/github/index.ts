@@ -4,8 +4,8 @@
  */
 /**
  * 内置 GitHub MCP 服务器子插件入口。
- * GitHub Token 由本子插件自己管理：data/config.json 只保存 AES-256-GCM 密文 tokenEnc，
- * 加密密钥独立保存在 data/secret.key.json；主插件不接触、不保存 Token。
+ * GitHub 令牌由本子插件自己管理：data/config.json 只保存 AES-256-GCM 密文 tokenEnc，
+ * 加密密钥独立保存在 data/secret.key.json；主插件不接触、不保存令牌。
  */
 import type { PluginContext } from "../../shared/context.ts";
 import { MCP_SERVICE, type McpService } from "../../shared/contract.ts";
@@ -54,16 +54,16 @@ export async function apply(ctx: PluginContext): Promise<void> {
       cfg = { ...cfg, token: await vault.decrypt(encryptedToken) };
     } catch (error) {
       secretError = errorMessage(error);
-      ctx.logger.warn("GitHub Token 解密失败，请重新填写并保存", { error: secretError });
+      ctx.logger.warn("GitHub 令牌解密失败，请重新填写并保存", { error: secretError });
     }
   } else if (legacyToken) {
     // 兼容旧版明文 token：加载时自动迁移为加密保存，并移除明文。
     cfg = { ...cfg, token: legacyToken };
     try {
       await persist(cfg);
-      ctx.logger.info("GitHub Token 已从旧版明文迁移为加密保存");
+      ctx.logger.info("GitHub 令牌已从旧版明文迁移为加密保存");
     } catch (error) {
-      ctx.logger.warn("迁移旧版 GitHub 明文 Token 失败，将在下次保存时重试", { error: errorMessage(error) });
+      ctx.logger.warn("迁移旧版 GitHub 明文令牌失败，将在下次保存时重试", { error: errorMessage(error) });
     }
   }
 
@@ -98,14 +98,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
     title: "GitHub MCP",
     basePath: BASE,
     intro:
-      "内置 GitHub MCP 服务器子插件：用 GitHub Token 通过 REST API 查看和操作仓库、Issue、PR、分支、提交、文件、Actions 与 Releases。Token 由本子插件加密保存。",
+      "内置 GitHub MCP 服务器子插件：用 GitHub 令牌通过 REST API 查看和操作仓库、Issue、PR、分支、提交、文件、Actions 与 Releases。令牌由本子插件加密保存。",
     urlLabel: "GitHub API 地址",
     urlKey: "apiUrl",
     urlPlaceholder: "https://api.github.com",
     urlHint: "github.com 用 https://api.github.com；GitHub Enterprise Server 填 https://<host>/api/v3。",
-    tokenLabel: "GitHub Token",
+    tokenLabel: "GitHub 令牌",
     tokenPlaceholder: "ghp_... / github_pat_...",
-    tokenHint: "建议用 Fine-grained PAT 只授予需要的仓库权限；Token 由本子插件加密保存在 data/config.json，不回传页面。",
+    tokenHint: "建议用细粒度访问令牌（Fine-grained PAT），只授予需要的仓库权限；令牌由本子插件加密保存在 data/config.json，不回传页面。",
     allowLabel: "允许的仓库（allowedRepos）",
     allowKey: "allowedRepos",
     allowHint: "每行一个 owner/repo 模式，支持 * 通配（如 your-name/*）。留空表示不限制可见仓库；搜索结果也会按此过滤。",

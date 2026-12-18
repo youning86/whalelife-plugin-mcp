@@ -5,28 +5,28 @@
 ## 使用
 
 1. 在 WhaleLife 插件管理里启用父插件 **MCP 服务器**，打开它下面的 **GitHub MCP** 子插件页（`/plugins/mcp/github/`）。
-2. 填写 GitHub Token 并保存：
+2. 填写 GitHub 令牌并保存：
    - github.com 的 API 地址保持 `https://api.github.com`；
    - GitHub Enterprise Server 填 `https://<host>/api/v3`；
    - 建议使用 Fine-grained PAT，只授予需要的仓库权限。
 3. 点击「测试连接」验证，然后开启会话/渠道的完整执行权限以调用写入工具。
 
-Token 由本子插件自己管理并加密保存（主插件不接触 Token）：
+令牌由本子插件自己管理并加密保存（主插件不接触令牌）：
 
-- `data/config.json` 只保存密文字段 `tokenEnc`（AES-256-GCM），不保存明文 Token；
+- `data/config.json` 只保存密文字段 `tokenEnc`（AES-256-GCM），不保存明文令牌；
 - 32 字节随机密钥独立保存在 `data/secret.key.json`（每个子插件各自一份）；
 - 旧版配置中的明文 `token` 在加载时自动迁移为密文并删除明文字段；
-- 设置页不回传明文 Token；清除 Token 会同时移除 `tokenEnc`；
-- 密钥文件丢失或损坏时，不会生成新密钥覆盖旧密文，状态/日志会提示 Token 无法解密；重新在设置页填写并保存 Token 即可恢复（会创建新的密钥文件）。备份/迁移请同时保留 `data/config.json` 与 `data/secret.key.json`。
+- 设置页不回传明文令牌；清除令牌会同时移除 `tokenEnc`；
+- 密钥文件丢失或损坏时，不会生成新密钥覆盖旧密文，状态/日志会提示令牌无法解密；重新在设置页填写并保存令牌即可恢复（会创建新的密钥文件）。备份/迁移请同时保留 `data/config.json` 与 `data/secret.key.json`。
 
-未填写 Token 或关闭启用开关时，不会向 WhaleLife 暴露任何工具。
+未填写令牌或关闭启用开关时，不会向 WhaleLife 暴露任何工具。
 
 ## 配置
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 关闭后不注册工具，也不允许调用 |
-| `token` | 空 | GitHub PAT；Token 为空时视为未就绪 |
+| `token` | 空 | GitHub 访问令牌（PAT）；令牌为空时视为未就绪 |
 | `apiUrl` | `https://api.github.com` | REST API 根地址 |
 | `permissionMode` | `modify` | `readonly` 只读；`modify` 读写但禁用删除工具；`full` 额外开放 `delete_file` |
 | `allowedRepos` | `[]` | 仓库白名单，`owner/repo` 形式，支持 `*` 通配；留空表示不限制；`search_repositories` 结果也会过滤 |

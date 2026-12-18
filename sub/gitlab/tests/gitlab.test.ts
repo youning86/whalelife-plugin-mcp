@@ -125,7 +125,7 @@ test("GitLab 工具暴露受 Token、权限模式与 allowed/blockedTools 控制
   assert.deepEqual(await server.listTools(), []);
   const noToken = await callTool(server, "get_me");
   assert.equal(noToken.isError, true);
-  assert.match(noToken.text, /Token/);
+  assert.match(noToken.text, /令牌/);
   assert.equal(server.describe().every((tool) => !tool.available), true);
 
   cfg = normalizeGitlabConfig({ token: "tok", permissionMode: "readonly" });

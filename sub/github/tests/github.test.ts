@@ -111,8 +111,8 @@ test("GitHub 工具暴露受 Token、权限模式与 allowed/blockedTools 控制
   assert.equal(status.configured, false);
   assert.deepEqual(await server.listTools(), []);
   assert.equal((await callTool(server, "get_me")).isError, true);
-  assert.match((await callTool(server, "get_me")).text, /Token/);
-  assert.equal(server.describe().every((tool) => !tool.available && /Token/.test(tool.reason || "")), true);
+  assert.match((await callTool(server, "get_me")).text, /令牌/);
+  assert.equal(server.describe().every((tool) => !tool.available && /令牌/.test(tool.reason || "")), true);
 
   cfg = normalizeGithubConfig({ token: "tok", permissionMode: "readonly" });
   status = await server.status();

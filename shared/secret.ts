@@ -3,8 +3,8 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 /**
- * 内置子插件各自使用的 Token 加密工具（主插件不参与）：
- * - Token 使用 AES-256-GCM 加密后保存在子插件自己的 data/config.json（字段 tokenEnc）
+ * 内置子插件各自使用的令牌加密工具（主插件不参与）：
+ * - 令牌使用 AES-256-GCM 加密后保存在子插件自己的 data/config.json（字段 tokenEnc）
  * - 32 字节随机密钥保存在同一子插件 data/secret.key.json（每个子插件独立一份）
  * - 密文格式：enc:v1:<iv>.<tag>.<ciphertext>（base64url）；AAD 固定绑定用途
  */
@@ -47,7 +47,7 @@ export function decryptSecret(payload: string, key: Buffer): string {
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
   } catch {
-    throw new Error("Token 解密失败：密钥不匹配或密文损坏");
+    throw new Error("令牌解密失败：密钥不匹配或密文损坏");
   }
 }
 
@@ -91,14 +91,14 @@ export class TokenVault {
   }
 
   async encrypt(plain: string): Promise<string> {
-    if (typeof plain !== "string" || !plain) throw new Error("Token 不能为空");
+    if (typeof plain !== "string" || !plain) throw new Error("令牌不能为空");
     const key = await this.#loadOrCreate();
     return encryptSecret(plain, key);
   }
 
   async decrypt(payload: string): Promise<string> {
     const key = await this.#readKey();
-    if (!key) throw new Error("缺少密钥文件 secret.key.json，无法解密已保存的 Token，请重新填写并保存");
+    if (!key) throw new Error("缺少密钥文件 secret.key.json，无法解密已保存的令牌，请重新填写并保存");
     return decryptSecret(payload, key);
   }
 }

@@ -660,7 +660,7 @@ const GITLAB_TOOLS: GitlabToolSpec[] = [
   {
     name: "get_me",
     title: "获取当前 GitLab 用户",
-    description: "返回当前 Token 对应的 GitLab 用户信息。",
+    description: "返回当前令牌对应的 GitLab 用户信息。",
     kind: "read",
     inputSchema: { type: "object", properties: {} },
     handler: async (_args, { api }) => compactUser(await api.request("GET", "/user")),
@@ -668,7 +668,7 @@ const GITLAB_TOOLS: GitlabToolSpec[] = [
   {
     name: "search_projects",
     title: "搜索项目",
-    description: "搜索当前 Token 可见的 GitLab 项目（可按名称/路径关键字过滤）。",
+    description: "搜索当前令牌可见的 GitLab 项目（可按名称/路径关键字过滤）。",
     kind: "read",
     inputSchema: {
       type: "object",
@@ -1432,11 +1432,11 @@ export class GitlabServer implements BuiltinMcpServer {
         return {
           enabled: true,
           configured: false,
-          detail: "已保存的 GitLab Token 无法解密，请重新填写并保存",
+          detail: "已保存的 GitLab 令牌无法解密，请重新填写并保存",
           error: secretError,
         };
       }
-      return { enabled: true, configured: false, detail: "尚未填写 GitLab Token；填写并保存后才会向 WhaleLife 暴露工具" };
+      return { enabled: true, configured: false, detail: "尚未填写 GitLab 令牌；填写并保存后才会向 WhaleLife 暴露工具" };
     }
     return {
       enabled: true,
@@ -1449,7 +1449,7 @@ export class GitlabServer implements BuiltinMcpServer {
     return gitlabToolSpecs().map((spec) => {
       let reason: string | undefined;
       if (!config.enabled) reason = "子插件已停用";
-      else if (!config.token) reason = this.#getSecretError?.() ? "Token 无法解密，请重新填写" : "尚未配置 Token";
+      else if (!config.token) reason = this.#getSecretError?.() ? "令牌无法解密，请重新填写" : "尚未配置令牌";
       else if (!gitlabModeAllows(config.permissionMode, spec.kind)) reason = `权限模式 ${config.permissionMode} 不允许`;
       else if (!isToolListed(config.allowedTools, config.blockedTools, spec.name)) reason = "被工具清单过滤";
       return {
@@ -1491,8 +1491,8 @@ export class GitlabServer implements BuiltinMcpServer {
       if (!config.token) {
         return mcpError(
           this.#getSecretError?.()
-            ? "已保存的 GitLab Token 无法解密，请先在 GitLab 子插件页重新填写并保存"
-            : "尚未配置 GitLab Token，请先在 GitLab 子插件页填写并保存",
+            ? "已保存的 GitLab 令牌无法解密，请先在 GitLab 子插件页重新填写并保存"
+            : "尚未配置 GitLab 令牌，请先在 GitLab 子插件页填写并保存",
         );
       }
       const spec = gitlabToolSpecs().find((item) => item.name === name);
@@ -1519,7 +1519,7 @@ export class GitlabServer implements BuiltinMcpServer {
   async testConnection(signal?: AbortSignal): Promise<{ ok: boolean; detail?: string; error?: string }> {
     const config = this.#getConfig();
     if (!config.enabled) return { ok: false, error: "子插件已停用" };
-    if (!config.token) return { ok: false, error: "请先填写并保存 GitLab Token" };
+    if (!config.token) return { ok: false, error: "请先填写并保存 GitLab 令牌" };
     try {
       const api = new GitlabApi(config, this.#fetch, signal);
       const user = await api.request("GET", "/user");
