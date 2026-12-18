@@ -3,10 +3,12 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 /**
- * 内置 GitHub MCP 服务器：直接调用 GitHub REST API（github.com 或 GitHub Enterprise），
- * 工具划分参考 github/github-mcp-server 的 repos / issues / pull_requests 工具集，
- * 并采用成熟的权限模式（readonly / modify / full）、仓库白名单与工具过滤做法。
+ * 内置 GitHub MCP 服务器：通过 GitHub App（App ID + 私钥）认证，调用 GitHub REST API
+ * （github.com 或 GitHub Enterprise），工具划分参考 github/github-mcp-server 的
+ * repos / issues / pull_requests 工具集。仓库读写权限由 GitHub App 的权限与安装范围决定，
+ * 本地不再设置 readonly / modify / full 权限模式；仓库白名单与工具过滤仅作为可选的额外限制。
  */
+import { createPrivateKey, createSign } from "node:crypto";
 import type {
   BuiltinMcpServer,
   BuiltinServerStatus,
@@ -28,34 +30,38 @@ import {
   type BuiltinToolKind,
 } from "../../shared/http.ts";
 
-export type GithubPermissionMode = "readonly" | "modify" | "full";
 export type FetchLike = (input: any, init?: any) => Promise<Response>;
 
 export type GithubConfig = {
   enabled: boolean;
-  token: string;
+  /** GitHub App 的数字 App ID。 */
+  appId: string;
+  /** GitHub App 私钥 PEM（运行时明文；落盘由子插件加密为 privateKeyEnc）。 */
+  privateKey: string;
+  /** 可选：固定安装 ID；留空时按仓库自动发现安装，非仓库请求要求仅有一个安装。 */
+  installationId: string;
   apiUrl: string;
-  permissionMode: GithubPermissionMode;
   allowedRepos: string[];
   blockedRepos: string[];
   timeoutSeconds: number;
   allowedTools: string[];
   blockedTools: string[];
+  /** 安装密钥/测试连接时查询到的 GitHub App 安装权限范围；只用于告知与调用前预检，不替代 GitHub 侧授权。 */
+  permissionScope?: GithubPermissionScope;
 };
 
 export const GITHUB_DEFAULTS: GithubConfig = {
   enabled: true,
-  token: "",
+  appId: "",
+  privateKey: "",
+  installationId: "",
   apiUrl: "https://api.github.com",
-  permissionMode: "modify",
   allowedRepos: [],
   blockedRepos: [],
   timeoutSeconds: 60,
   allowedTools: [],
   blockedTools: [],
 };
-
-const PERMISSION_MODES: GithubPermissionMode[] = ["readonly", "modify", "full"];
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -80,41 +86,72 @@ function normalizeApiUrl(value: unknown): string {
   return withScheme.replace(/\/+$/, "");
 }
 
+export function normalizeGithubPrivateKey(value: unknown): string {
+  if (typeof value !== "string") return "";
+  let pem = value.trim();
+  if (!pem) return "";
+  if (pem.includes("\\n")) pem = pem.replaceAll("\\n", "\n");
+  return pem.replace(/\r\n?/g, "\n").trim();
+}
+
+export function validateGithubPrivateKey(pem: string): void {
+  try {
+    const key = createPrivateKey({ key: pem, format: "pem" });
+    if (key.asymmetricKeyType !== "rsa") throw new Error("not rsa");
+  } catch {
+    throw new Error("GitHub App 私钥无效：请填写 GitHub 下载的 RSA PEM 私钥（-----BEGIN RSA PRIVATE KEY----- 或 -----BEGIN PRIVATE KEY-----）");
+  }
+}
+
 export function normalizeGithubConfig(raw: any): GithubConfig {
   const input = isRecord(raw) ? raw : {};
-  const mode = String(input.permissionMode ?? GITHUB_DEFAULTS.permissionMode).trim().toLowerCase();
   const timeout = Number(input.timeoutSeconds ?? GITHUB_DEFAULTS.timeoutSeconds);
+  const appId = typeof input.appId === "number" ? String(input.appId) : typeof input.appId === "string" ? input.appId.trim() : "";
+  if (appId && !/^\d+$/.test(appId)) throw new Error("appId 必须是 GitHub App 的数字 ID");
+  const installationId = typeof input.installationId === "number" ? String(input.installationId) : typeof input.installationId === "string" ? input.installationId.trim() : "";
+  if (installationId && !/^\d+$/.test(installationId)) throw new Error("installationId 必须是数字（留空则按仓库自动发现安装）");
+  const privateKey = normalizeGithubPrivateKey(input.privateKey);
+  if (privateKey) validateGithubPrivateKey(privateKey);
+  const permissionScope = normalizeGithubPermissionScope(input.permissionScope);
   return {
     enabled: input.enabled === undefined ? GITHUB_DEFAULTS.enabled : input.enabled !== false,
-    token: typeof input.token === "string" ? input.token.trim() : "",
+    appId,
+    privateKey,
+    installationId,
     apiUrl: normalizeApiUrl(input.apiUrl ?? input.url),
-    permissionMode: (PERMISSION_MODES.includes(mode as GithubPermissionMode) ? mode : GITHUB_DEFAULTS.permissionMode) as GithubPermissionMode,
     allowedRepos: toList(input.allowedRepos ?? input.allowed_repos),
     blockedRepos: toList(input.blockedRepos ?? input.blocked_repos),
     timeoutSeconds: Number.isFinite(timeout) && timeout > 0 ? Math.min(3600, Math.max(1, Math.floor(timeout))) : GITHUB_DEFAULTS.timeoutSeconds,
     allowedTools: toList(input.allowedTools ?? input.allowed_tools),
     blockedTools: toList(input.blockedTools ?? input.blocked_tools),
+    ...(permissionScope ? { permissionScope } : {}),
   };
+}
+
+export function isGithubConfigured(config: GithubConfig): boolean {
+  return Boolean(config.appId && config.privateKey);
 }
 
 export function publicGithubConfig(config: GithubConfig): Record<string, any> {
   return {
     enabled: config.enabled,
-    hasToken: Boolean(config.token),
+    appId: config.appId,
+    hasPrivateKey: Boolean(config.privateKey),
+    installationId: config.installationId,
     apiUrl: config.apiUrl,
-    permissionMode: config.permissionMode,
     allowedRepos: [...config.allowedRepos],
     blockedRepos: [...config.blockedRepos],
     timeoutSeconds: config.timeoutSeconds,
     allowedTools: [...config.allowedTools],
     blockedTools: [...config.blockedTools],
+    permissionScope: config.permissionScope
+      ? {
+          ...config.permissionScope,
+          ...(config.permissionScope.permissions ? { permissions: { ...config.permissionScope.permissions } } : {}),
+        }
+      : null,
+    permissionSummary: summarizePermissionScope(config.permissionScope),
   };
-}
-
-export function githubModeAllows(mode: GithubPermissionMode, kind: BuiltinToolKind): boolean {
-  if (mode === "readonly") return kind === "read";
-  if (mode === "modify") return kind !== "destructive";
-  return true;
 }
 
 export function repoAllowed(config: Pick<GithubConfig, "allowedRepos" | "blockedRepos">, fullName: string): boolean {
@@ -249,25 +286,169 @@ function repoBase(owner: string, repo: string): string {
 
 /* ================================ GitHub API ================================ */
 
+export type GithubInstallation = {
+  id: string;
+  account: string;
+  /** 安装账号类型：User 或 Organization（创建仓库时用于选择 /user/repos 或 /orgs/{org}/repos）。 */
+  accountType?: string;
+  repository_selection?: string;
+  suspended_at?: string | null;
+  /** GitHub 返回的当前安装已授予权限（键如 contents、issues、administration；值为 read / write）。 */
+  permissions?: Record<string, string>;
+};
+
+/** 安装密钥/测试连接时向 GitHub 询问并保存的权限范围快照。 */
+export type GithubPermissionScope = {
+  installationId: string;
+  account: string;
+  accountType?: string;
+  repositorySelection?: string;
+  /** 已授予权限；GitHub 未返回该字段时省略（此时不做本地预检，交给 GitHub API 判断）。 */
+  permissions?: Record<string, string>;
+  suspended?: boolean;
+  checkedAt?: string;
+};
+
+function parsePermissionMap(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string" && value.trim()) out[key] = value.trim().toLowerCase();
+  }
+  return out;
+}
+
+export function normalizeGithubPermissionScope(raw: any): GithubPermissionScope | undefined {
+  if (!isRecord(raw)) return undefined;
+  const installationId = raw.installationId !== undefined ? String(raw.installationId).trim() : "";
+  if (!installationId) return undefined;
+  const permissions = parsePermissionMap(raw.permissions);
+  const repositorySelection = typeof raw.repositorySelection === "string" && raw.repositorySelection.trim()
+    ? raw.repositorySelection.trim()
+    : undefined;
+  const accountType = typeof raw.accountType === "string" && raw.accountType.trim() ? raw.accountType.trim() : undefined;
+  return {
+    installationId,
+    account: String(raw.account ?? ""),
+    ...(accountType ? { accountType } : {}),
+    ...(repositorySelection ? { repositorySelection } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(typeof raw.suspended === "boolean" ? { suspended: raw.suspended } : {}),
+    ...(typeof raw.checkedAt === "string" && raw.checkedAt ? { checkedAt: raw.checkedAt } : {}),
+  };
+}
+
+export function summarizePermissionScope(scope?: GithubPermissionScope): string {
+  if (!scope) return "权限范围未查询（请重新保存或点击测试连接）";
+  const permissions = scope.permissions
+    ? Object.entries(scope.permissions).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join(", ") || "无"
+    : "未知";
+  const account = scope.account ? `${scope.account}${scope.accountType ? `，${scope.accountType}` : ""}` : "未知账号";
+  const selection = scope.repositorySelection ? `，仓库范围 ${scope.repositorySelection}` : "";
+  return `安装 ${scope.installationId}（${account}${selection}）权限：${permissions}`;
+}
+
+function parseGithubInstallation(raw: any): GithubInstallation | null {
+  if (!isRecord(raw)) return null;
+  const id = String(raw.id ?? "");
+  if (!id) return null;
+  const accountLogin = isRecord(raw.account) ? raw.account.login ?? raw.account.slug : undefined;
+  const accountType = isRecord(raw.account) && typeof raw.account.type === "string" ? raw.account.type : undefined;
+  const permissions = parsePermissionMap(raw.permissions);
+  return {
+    id,
+    account: String(accountLogin ?? ""),
+    ...(accountType ? { accountType } : {}),
+    ...(typeof raw.repository_selection === "string" ? { repository_selection: raw.repository_selection } : {}),
+    ...(raw.suspended_at !== undefined ? { suspended_at: raw.suspended_at ?? null } : {}),
+    ...(permissions ? { permissions } : {}),
+  };
+}
+
+export type GithubAuthCache = {
+  key: string;
+  jwt?: { value: string; exp: number };
+  tokens: Map<string, { token: string; expiresAt: number }>;
+  repoInstallations: Map<string, string>;
+  installations?: { value: GithubInstallation[]; at: number };
+};
+
+export function createGithubAuthCache(): GithubAuthCache {
+  return { key: "", tokens: new Map(), repoInstallations: new Map() };
+}
+
+export type GithubRequestOptions = { body?: unknown; accept?: string; text?: boolean; auth?: "installation" | "app" };
+
+/** 带 HTTP 状态码与分类的 GitHub API 错误，便于在权限被远程拒绝时识别并重新同步权限范围。 */
+export class GithubApiError extends Error {
+  readonly status: number;
+  readonly code?: "permission" | "rate_limit";
+
+  constructor(status: number, message: string, code?: "permission" | "rate_limit") {
+    super(message);
+    this.name = "GithubApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export class GithubApi {
   #config: GithubConfig;
   #fetch: FetchLike;
   #signal?: AbortSignal;
+  #cache: GithubAuthCache;
 
-  constructor(config: GithubConfig, fetchImpl: FetchLike = fetch, signal?: AbortSignal) {
+  constructor(config: GithubConfig, fetchImpl: FetchLike = fetch, signal?: AbortSignal, cache?: GithubAuthCache) {
     this.#config = config;
     this.#fetch = fetchImpl;
     this.#signal = signal;
+    this.#cache = cache ?? createGithubAuthCache();
+    this.#syncCache();
   }
 
   get signal(): AbortSignal | undefined {
     return this.#signal;
   }
 
-  async request(
+  #syncCache(): void {
+    const key = [this.#config.apiUrl, this.#config.appId, this.#config.privateKey, this.#config.installationId].join("\0");
+    if (this.#cache.key === key) return;
+    this.#cache.key = key;
+    this.#cache.jwt = undefined;
+    this.#cache.tokens.clear();
+    this.#cache.repoInstallations.clear();
+    this.#cache.installations = undefined;
+  }
+
+  #signAppJwt(nowSeconds = Math.floor(Date.now() / 1000)): { value: string; exp: number } {
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+    const exp = nowSeconds + 540;
+    const payload = Buffer.from(JSON.stringify({ iat: nowSeconds - 60, exp, iss: this.#config.appId })).toString("base64url");
+    let signature: string;
+    try {
+      const signer = createSign("RSA-SHA256");
+      signer.update(`${header}.${payload}`);
+      signer.end();
+      signature = signer.sign(this.#config.privateKey).toString("base64url");
+    } catch {
+      throw new Error("GitHub App 私钥无法用于 RS256 签名，请检查私钥是否为完整的 RSA PEM 格式");
+    }
+    return { value: `${header}.${payload}.${signature}`, exp };
+  }
+
+  async #appJwt(force = false): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    if (!force && this.#cache.jwt && this.#cache.jwt.exp > now + 30) return this.#cache.jwt.value;
+    const jwt = this.#signAppJwt(now);
+    this.#cache.jwt = jwt;
+    return jwt.value;
+  }
+
+  async #requestWithToken(
     method: string,
     path: string,
-    options: { body?: unknown; accept?: string; text?: boolean } = {},
+    token: string,
+    options: Omit<GithubRequestOptions, "auth"> = {},
   ): Promise<any> {
     const url = `${this.#config.apiUrl}${path}`;
     const timeoutMs = Math.max(1, this.#config.timeoutSeconds * 1000);
@@ -277,8 +458,8 @@ export class GithubApi {
       Accept: options.accept || "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "whalelife-mcp-github",
+      Authorization: `Bearer ${token}`,
     };
-    if (this.#config.token) headers.Authorization = `Bearer ${this.#config.token}`;
     const init: RequestInit = { method, headers, signal, redirect: "error" };
     if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -313,12 +494,19 @@ export class GithubApi {
         }
         if (parts.length) message = [...new Set(parts)].join("；");
       }
+      let errorCode: "permission" | "rate_limit" | undefined;
       if (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
+        errorCode = "rate_limit";
         const reset = Number(response.headers.get("x-ratelimit-reset"));
         if (reset > 0) message = `${message}（GitHub 限流，重置于 ${new Date(reset * 1000).toISOString()}）`;
       }
+      if (response.status === 403 && /Resource not accessible by integration/i.test(message)) {
+        errorCode = "permission";
+        const accepted = response.headers.get("x-accepted-github-permissions");
+        message = `${message}（请检查 GitHub App 在该仓库/账号的权限与安装状态${accepted ? `；接口要求的权限：${accepted}` : ""}）`;
+      }
       if (response.status === 404 && !message) message = "资源不存在或无权访问";
-      throw new Error(`GitHub API ${response.status}：${message || "请求失败"}`);
+      throw new GithubApiError(response.status, `GitHub API ${response.status}：${message || "请求失败"}`, errorCode);
     }
     if (response.status === 204) return null;
     if (options.text) return await response.text();
@@ -330,6 +518,167 @@ export class GithubApi {
       throw new Error(`GitHub API 返回了非法 JSON（HTTP ${response.status}）`);
     }
   }
+
+  async #installationToken(installationId: string, force = false): Promise<string> {
+    const cached = this.#cache.tokens.get(installationId);
+    if (!force && cached && cached.expiresAt > Date.now() + 30_000) return cached.token;
+    const jwt = await this.#appJwt();
+    const data = await this.#requestWithToken("POST", `/app/installations/${encodeSegment(installationId)}/access_tokens`, jwt, {});
+    if (!isRecord(data) || typeof data.token !== "string" || !data.token) {
+      throw new Error(`GitHub App 安装 ${installationId} 未返回有效的访问令牌`);
+    }
+    const expiresAt = Date.parse(typeof data.expires_at === "string" ? data.expires_at : "");
+    this.#cache.tokens.set(installationId, {
+      token: data.token,
+      expiresAt: Number.isFinite(expiresAt) ? expiresAt - 60_000 : Date.now() + 50 * 60_000,
+    });
+    return data.token;
+  }
+
+  async listInstallations(refresh = false): Promise<GithubInstallation[]> {
+    this.#syncCache();
+    const now = Date.now();
+    if (!refresh && this.#cache.installations && now - this.#cache.installations.at < 5 * 60_000) {
+      return this.#cache.installations.value.map((item) => ({ ...item }));
+    }
+    const jwt = await this.#appJwt();
+    const data = await this.#requestWithToken("GET", "/app/installations?per_page=100", jwt, {});
+    const list = (Array.isArray(data) ? data : [])
+      .map(parseGithubInstallation)
+      .filter((item): item is GithubInstallation => item !== null);
+    this.#cache.installations = { value: list, at: now };
+    return list.map((item) => ({ ...item }));
+  }
+
+  async getInstallation(installationId: string): Promise<GithubInstallation> {
+    this.#syncCache();
+    const jwt = await this.#appJwt();
+    const raw = await this.#requestWithToken("GET", `/app/installations/${encodeSegment(installationId)}`, jwt, {});
+    const parsed = parseGithubInstallation(raw);
+    if (!parsed) throw new Error(`GitHub App 安装 ${installationId} 返回了无效数据`);
+    return parsed;
+  }
+
+  /** 当前请求会使用的安装信息（含账号类型）；用于创建仓库时判断目标路径与策略校验。 */
+  async currentInstallation(): Promise<GithubInstallation> {
+    this.#syncCache();
+    const id = await this.#resolveInstallationId("/user/repos");
+    const list = await this.listInstallations();
+    const hit = list.find((item) => item.id === id);
+    if (hit) return hit;
+    return await this.getInstallation(id);
+  }
+
+  /**
+   * 向 GitHub 询问当前 App 安装的权限范围：账号、仓库选择（all/selected）与已授予权限。
+   * 保存密钥/测试连接时调用，用于页面展示和调用工具前的权限预检。
+   */
+  async discoverPermissionScope(): Promise<GithubPermissionScope> {
+    this.#syncCache();
+    const list = await this.listInstallations(true);
+    let target: GithubInstallation | undefined;
+    if (this.#config.installationId) {
+      target = list.find((item) => item.id === this.#config.installationId);
+      if (!target) {
+        try {
+          target = await this.getInstallation(this.#config.installationId);
+        } catch (error) {
+          throw new Error(`无法查询 GitHub App 安装 ${this.#config.installationId} 的权限范围：${errorMessage(error)}`);
+        }
+      }
+    } else {
+      if (!list.length) throw new Error("GitHub App 尚未安装到任何仓库或账号，请先在 GitHub 安装 GitHub App");
+      if (list.length > 1) {
+        throw new Error(`GitHub App 有多个安装（${list.map((item) => item.id).join("、")}），请在 GitHub 子插件设置中填写 installationId 后再查询权限范围`);
+      }
+      target = list[0];
+    }
+    if (target.suspended_at) throw new Error(`GitHub App 安装 ${target.id} 已被暂停，请在 GitHub 恢复安装后再试`);
+    return {
+      installationId: target.id,
+      account: target.account,
+      ...(target.accountType ? { accountType: target.accountType } : {}),
+      ...(target.repository_selection ? { repositorySelection: target.repository_selection } : {}),
+      ...(target.permissions ? { permissions: { ...target.permissions } } : {}),
+      suspended: false,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  async #resolveInstallationId(path: string): Promise<string> {
+    if (this.#config.installationId) return this.#config.installationId;
+    const match = /^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/.exec(path);
+    if (match) {
+      let owner = match[1];
+      let repo = match[2];
+      try { owner = decodeURIComponent(owner); repo = decodeURIComponent(repo); } catch { /* 保留原值 */ }
+      const repoKey = `${owner}/${repo}`;
+      const cached = this.#cache.repoInstallations.get(repoKey);
+      if (cached) return cached;
+      const jwt = await this.#appJwt();
+      try {
+        const data = await this.#requestWithToken(
+          "GET", `/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/installation`, jwt, {},
+        );
+        const id = isRecord(data) && data.id !== undefined ? String(data.id) : "";
+        if (!id) throw new Error("响应未包含安装 ID");
+        this.#cache.repoInstallations.set(repoKey, id);
+        return id;
+      } catch (error) {
+        throw new Error(`无法定位仓库 ${repoKey} 的 GitHub App 安装：${errorMessage(error)}（请确认 App 已安装到该仓库并授予相应权限）`);
+      }
+    }
+    const list = await this.listInstallations();
+    if (!list.length) throw new Error("GitHub App 尚未安装到任何仓库或账号，请先在 GitHub 安装 GitHub App");
+    if (list.length > 1) {
+      throw new Error(`GitHub App 有多个安装（${list.map((item) => item.id).join("、")}），请在 GitHub 子插件设置中填写 installationId，或改用仓库级工具`);
+    }
+    return list[0].id;
+  }
+
+  async request(method: string, path: string, options: GithubRequestOptions = {}): Promise<any> {
+    this.#syncCache();
+    if (options.auth === "app") {
+      return await this.#requestWithToken(method, path, await this.#appJwt(), options);
+    }
+    const installationId = await this.#resolveInstallationId(path);
+    const token = await this.#installationToken(installationId);
+    try {
+      return await this.#requestWithToken(method, path, token, options);
+    } catch (error) {
+      // 安装访问令牌可能被 GitHub 提前失效：清缓存换新令牌重试一次。
+      if (/^GitHub API 401(?:：|$)/.test(errorMessage(error))) {
+        this.#cache.tokens.delete(installationId);
+        const fresh = await this.#installationToken(installationId, true);
+        return await this.#requestWithToken(method, path, fresh, options);
+      }
+      throw error;
+    }
+  }
+
+  /** 测试连接：校验 App JWT、安装列表，以及配置的/唯一安装的访问令牌获取。 */
+  async testInstallation(refresh = true): Promise<{ detail: string }> {
+    this.#syncCache();
+    const list = await this.listInstallations(refresh);
+    const id = this.#config.installationId || (list.length === 1 ? list[0].id : "");
+    if (!id) {
+      if (list.length > 1) throw new Error(`GitHub App 有多个安装（${list.map((item) => item.id).join("、")}），请在设置中填写 installationId`);
+      throw new Error("GitHub App 尚未安装到任何仓库或账号");
+    }
+    await this.#installationToken(id, true);
+    const hit = list.find((item) => item.id === id);
+    return { detail: `安装 ${id}${hit?.account ? `（${hit.account}）` : ""} · 访问令牌获取成功` };
+  }
+}
+
+/** 使用独立的 API 实例查询当前配置的安装权限范围；供子插件保存密钥时调用。 */
+export async function fetchGithubPermissionScope(
+  config: GithubConfig,
+  options: { fetch?: FetchLike; signal?: AbortSignal } = {},
+): Promise<GithubPermissionScope> {
+  const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+  const api = new GithubApi(config, fetchImpl, options.signal);
+  return await api.discoverPermissionScope();
 }
 
 /* ================================ 响应裁剪 ================================ */
@@ -602,13 +951,18 @@ type ToolContext = {
   api: GithubApi;
   fetch: FetchLike;
   signal?: AbortSignal;
+  onPermissionScope?: (scope: GithubPermissionScope) => void | Promise<void>;
 };
+
+export type GithubPermissionNeed = { key: string; level: "read" | "write" };
 
 export type GithubToolSpec = {
   name: string;
   title: string;
   description: string;
   kind: BuiltinToolKind;
+  /** 调用前按本地权限范围 JSON 快速预检；满足任意一项即可（空表示只需要有效 App 认证）。 */
+  requiredPermissions?: GithubPermissionNeed[];
   inputSchema: Record<string, any>;
   handler(args: any, context: ToolContext): Promise<any>;
 };
@@ -623,11 +977,36 @@ const PULL_NUMBER = { type: "integer", minimum: 1, description: "Pull Request �
 const GITHUB_TOOLS: GithubToolSpec[] = [
   {
     name: "get_me",
-    title: "获取当前 GitHub 用户",
-    description: "返回当前令牌对应的 GitHub 用户信息。",
+    title: "获取当前 GitHub App 信息",
+    description: "返回当前 GitHub App 的基本信息及已安装账号列表（installationId、账号、仓库范围）。",
     kind: "read",
     inputSchema: { type: "object", properties: {} },
-    handler: async (_args, { api }) => compactUser(await api.request("GET", "/user")),
+    handler: async (_args, { api }) => {
+      const app = await api.request("GET", "/app", { auth: "app" });
+      const installations = await api.listInstallations();
+      return {
+        app: {
+          id: app?.id ?? null,
+          slug: app?.slug ?? null,
+          name: app?.name ?? null,
+          html_url: app?.html_url ?? null,
+          ...(app?.owner?.login ? { owner: app.owner.login } : {}),
+        },
+        installations,
+      };
+    },
+  },
+  {
+    name: "sync_permissions",
+    title: "同步权限范围",
+    description: "立即向 GitHub 重新查询当前 App 安装的权限范围（账号、仓库选择 all/selected、已授予权限）并同步写入本地配置 JSON；只读取 GitHub，不修改仓库。当本地权限缓存可能过期、GitHub App 权限调整后，或 Agent 需要确认当前权限以重试操作时调用。",
+    kind: "read",
+    inputSchema: { type: "object", properties: {} },
+    handler: async (_args, { api, onPermissionScope }) => {
+      const scope = await api.discoverPermissionScope();
+      await onPermissionScope?.(scope);
+      return { ...scope, summary: summarizePermissionScope(scope) };
+    },
   },
   {
     name: "search_repositories",
@@ -1268,6 +1647,59 @@ const GITHUB_TOOLS: GithubToolSpec[] = [
     },
   },
   {
+    name: "create_repository",
+    title: "创建仓库",
+    description: "新建 GitHub 仓库。默认在当前 GitHub App 安装账号下创建（个人账号调用 POST /user/repos；组织安装自动调用 POST /orgs/{org}/repos），也可用 organization 指定组织。需要 GitHub App 的 Repository creation（或 Administration）写权限；默认私有、不初始化 README，autoInit=true 时生成初始 README 与默认分支。",
+    kind: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "仓库名" },
+        organization: { type: "string", description: "组织名（可选；省略时在当前安装账号下创建：个人账号走 /user/repos，组织安装走 /orgs/{org}/repos）" },
+        description: { type: "string", description: "仓库描述（可选）" },
+        private: { type: "boolean", description: "是否私有（默认 true）" },
+        autoInit: { type: "boolean", description: "是否初始化 README（默认 false，便于推送已有仓库；true 会立即生成默认分支）" },
+      },
+      required: ["name"],
+    },
+    handler: async (args, { api, config }) => {
+      const name = reqString(args, "name");
+      if (/[\/\\]/.test(name)) throw new Error("仓库名 name 不能包含斜杠");
+      const organization = optString(args, "organization");
+      if (organization && /[\/\\]/.test(organization)) throw new Error("organization 不能包含斜杠");
+      let path: string;
+      let targetOwner: string;
+      if (organization) {
+        path = `/orgs/${encodeSegment(organization)}/repos`;
+        targetOwner = organization;
+      } else {
+        const installation = await api.currentInstallation();
+        const isOrganization = (installation.accountType ?? "").toLowerCase() === "organization";
+        if (isOrganization && installation.account) {
+          path = `/orgs/${encodeSegment(installation.account)}/repos`;
+          targetOwner = installation.account;
+        } else {
+          path = "/user/repos";
+          targetOwner = installation.account;
+        }
+      }
+      if (policyRestricted(config)) {
+        if (!targetOwner) throw new Error("无法确定目标仓库所属账号，不能校验 allowedRepos / blockedRepos");
+        const target = `${targetOwner}/${name}`;
+        if (!repoAllowed(config, target)) {
+          throw new Error(`目标仓库 ${target} 不在允许范围内（请检查 allowedRepos / blockedRepos）`);
+        }
+      }
+      const body = defined({
+        name,
+        description: optText(args, "description"),
+        private: optBool(args, "private") ?? true,
+        auto_init: optBool(args, "autoInit") ?? false,
+      });
+      return compactRepo(await api.request("POST", path, { body }));
+    },
+  },
+  {
     name: "delete_file",
     title: "删除文件",
     description: "删除分支上的一个文件（破坏性操作；需要在 get_file_contents 获取 blob sha）。",
@@ -1302,8 +1734,82 @@ const GITHUB_TOOLS: GithubToolSpec[] = [
   },
 ];
 
+/** 每个工具所需的 GitHub App 安装权限（任一满足即可）；调用前与本地权限范围 JSON 比对。 */
+const TOOL_PERMISSIONS: Record<string, GithubPermissionNeed[]> = {
+  search_repositories: [{ key: "metadata", level: "read" }],
+  get_repository: [{ key: "metadata", level: "read" }],
+  list_issues: [{ key: "issues", level: "read" }],
+  search_issues: [{ key: "issues", level: "read" }],
+  get_issue: [{ key: "issues", level: "read" }],
+  list_pull_requests: [{ key: "pull_requests", level: "read" }],
+  get_pull_request: [{ key: "pull_requests", level: "read" }],
+  get_pull_request_diff: [{ key: "pull_requests", level: "read" }],
+  list_branches: [{ key: "contents", level: "read" }],
+  list_commits: [{ key: "contents", level: "read" }],
+  get_commit: [{ key: "contents", level: "read" }],
+  get_file_contents: [{ key: "contents", level: "read" }],
+  list_workflow_runs: [{ key: "actions", level: "read" }],
+  list_releases: [{ key: "contents", level: "read" }],
+  create_issue: [{ key: "issues", level: "write" }],
+  update_issue: [{ key: "issues", level: "write" }],
+  create_issue_comment: [{ key: "issues", level: "write" }],
+  create_pull_request: [{ key: "pull_requests", level: "write" }],
+  update_pull_request: [{ key: "pull_requests", level: "write" }],
+  merge_pull_request: [{ key: "pull_requests", level: "write" }],
+  create_pull_request_review: [{ key: "pull_requests", level: "write" }],
+  create_or_update_file: [{ key: "contents", level: "write" }],
+  create_branch: [{ key: "contents", level: "write" }],
+  create_repository: [
+    { key: "repository_creation", level: "write" },
+    { key: "administration", level: "write" },
+  ],
+  delete_file: [{ key: "contents", level: "write" }],
+};
+
+const PERMISSION_LABELS: Record<string, string> = {
+  contents: "Contents",
+  issues: "Issues",
+  pull_requests: "Pull requests",
+  actions: "Actions",
+  metadata: "Metadata",
+  administration: "Administration",
+  repository_creation: "Repository creation",
+};
+
+function permissionLabel(key: string): string {
+  return PERMISSION_LABELS[key] ?? key;
+}
+
+function permissionGranted(scope: GithubPermissionScope, need: GithubPermissionNeed): boolean {
+  const value = scope.permissions?.[need.key]?.toLowerCase();
+  if (need.level === "read") return value === "read" || value === "write" || value === "admin";
+  return value === "write" || value === "admin";
+}
+
 export function githubToolSpecs(): GithubToolSpec[] {
-  return GITHUB_TOOLS;
+  return GITHUB_TOOLS.map((spec) => ({
+    ...spec,
+    ...(TOOL_PERMISSIONS[spec.name] ? { requiredPermissions: TOOL_PERMISSIONS[spec.name] } : {}),
+  }));
+}
+
+export function checkGithubToolPermission(
+  spec: Pick<GithubToolSpec, "name" | "requiredPermissions">,
+  scope?: GithubPermissionScope,
+): string | undefined {
+  const needs = spec.requiredPermissions ?? [];
+  if (!needs.length) return undefined;
+  // 本地 JSON 没有权限字段（例如旧配置或尚未测试连接）时不武断拦截，让 GitHub 返回真实结果。
+  if (!scope?.permissions) return undefined;
+  if (needs.some((need) => permissionGranted(scope, need))) return undefined;
+  const needed = needs
+    .map((need) => `${permissionLabel(need.key)} ${need.level === "write" ? "Write" : "Read"}`)
+    .join(" 或 ");
+  const granted = Object.entries(scope.permissions)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${permissionLabel(key)}=${value}`)
+    .join("、") || "无";
+  return `当前 GitHub App 权限范围不足：${spec.name} 需要 ${needed}，但安装 ${scope.installationId} 的权限范围不含该权限（已授予：${granted}）。请在 GitHub App 设置中补充对应权限并确认安装批准后，点击「测试连接」或调用 sync_permissions 工具同步权限范围。`;
 }
 
 export class GithubServer implements BuiltinMcpServer {
@@ -1316,32 +1822,73 @@ export class GithubServer implements BuiltinMcpServer {
   #getConfig: () => GithubConfig;
   #getSecretError?: () => string | undefined;
   #fetch: FetchLike;
+  #authCache = createGithubAuthCache();
+  #onPermissionScope?: (scope: GithubPermissionScope) => void | Promise<void>;
 
-  constructor(options: { getConfig: () => GithubConfig; fetch?: FetchLike; getSecretError?: () => string | undefined }) {
+  constructor(options: {
+    getConfig: () => GithubConfig;
+    fetch?: FetchLike;
+    getSecretError?: () => string | undefined;
+    onPermissionScope?: (scope: GithubPermissionScope) => void | Promise<void>;
+  }) {
     this.#getConfig = options.getConfig;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#getSecretError = options.getSecretError;
+    this.#onPermissionScope = options.onPermissionScope;
+  }
+
+  async #resyncPermissionScope(signal?: AbortSignal): Promise<GithubPermissionScope> {
+    const scope = await fetchGithubPermissionScope(this.#getConfig(), { fetch: this.#fetch, signal });
+    await this.#onPermissionScope?.(scope);
+    return scope;
+  }
+
+  async #handlePermissionDenied(name: string, error: GithubApiError, signal?: AbortSignal): Promise<McpCallResult> {
+    let scope: GithubPermissionScope;
+    try {
+      scope = await this.#resyncPermissionScope(signal);
+    } catch (syncError) {
+      return mcpError(`${errorMessage(error)}（检测到 GitHub 拒绝但自动重新同步权限范围失败：${errorMessage(syncError)}）`);
+    }
+    const spec = githubToolSpecs().find((item) => item.name === name);
+    if (!scope.permissions) {
+      return mcpError(`${errorMessage(error)}（已重新同步 GitHub App 权限范围，但 GitHub 未返回权限列表：${summarizePermissionScope(scope)}）`);
+    }
+    const denied = spec ? checkGithubToolPermission(spec, scope) : undefined;
+    if (denied) {
+      return mcpError(`${denied}（检测到 GitHub 侧权限范围已变化，已自动重新同步本地权限 JSON）`);
+    }
+    if (!spec?.requiredPermissions?.length) {
+      return mcpError(`${errorMessage(error)}（已重新同步 GitHub App 权限范围：${summarizePermissionScope(scope)}）`);
+    }
+    return mcpError(`${errorMessage(error)}（已自动重新同步 GitHub App 权限范围：本地 JSON 允许该操作，新同步的远程权限也仍允许；请确认仓库是否在安装的仓库选择范围内或存在其他资源级限制）`);
+  }
+
+  #missingReason(config: GithubConfig): string {
+    if (this.#getSecretError?.()) return "已保存的 GitHub App 私钥无法解密，请重新填写并保存";
+    const missing: string[] = [];
+    if (!config.appId) missing.push("App ID");
+    if (!config.privateKey) missing.push("私钥");
+    return missing.length ? `尚未配置 GitHub App（缺少 ${missing.join("、")}）` : "";
   }
 
   async status(): Promise<BuiltinServerStatus> {
     const config = this.#getConfig();
     if (!config.enabled) return { enabled: false, configured: false, detail: "子插件已停用" };
-    if (!config.token) {
+    if (!isGithubConfigured(config)) {
       const secretError = this.#getSecretError?.();
-      if (secretError) {
-        return {
-          enabled: true,
-          configured: false,
-          detail: "已保存的 GitHub 令牌无法解密，请重新填写并保存",
-          error: secretError,
-        };
-      }
-      return { enabled: true, configured: false, detail: "尚未填写 GitHub 令牌；填写并保存后才会向 WhaleLife 暴露工具" };
+      const missing = this.#missingReason(config);
+      return {
+        enabled: true,
+        configured: false,
+        detail: secretError ? "已保存的 GitHub App 私钥无法解密，请重新填写并保存" : `${missing}；填写并保存后才会向 WhaleLife 暴露工具`,
+        ...(secretError ? { error: secretError } : {}),
+      };
     }
     return {
       enabled: true,
       configured: true,
-      detail: `${config.permissionMode} · ${config.apiUrl} · 超时 ${config.timeoutSeconds}s`,
+      detail: `App ${config.appId}${config.installationId ? ` · 安装 ${config.installationId}` : " · 安装按仓库自动发现"} · ${config.apiUrl} · 超时 ${config.timeoutSeconds}s · ${summarizePermissionScope(config.permissionScope)}`,
     };
   }
 
@@ -1349,8 +1896,7 @@ export class GithubServer implements BuiltinMcpServer {
     return githubToolSpecs().map((spec) => {
       let reason: string | undefined;
       if (!config.enabled) reason = "子插件已停用";
-      else if (!config.token) reason = this.#getSecretError?.() ? "令牌无法解密，请重新填写" : "尚未配置令牌";
-      else if (!githubModeAllows(config.permissionMode, spec.kind)) reason = `权限模式 ${config.permissionMode} 不允许`;
+      else if (!isGithubConfigured(config)) reason = this.#missingReason(config);
       else if (!isToolListed(config.allowedTools, config.blockedTools, spec.name)) reason = "被工具清单过滤";
       return {
         name: spec.name,
@@ -1364,11 +1910,10 @@ export class GithubServer implements BuiltinMcpServer {
 
   async listTools(): Promise<McpToolDefinition[]> {
     const config = this.#getConfig();
-    if (!config.enabled || !config.token) return [];
+    if (!config.enabled || !isGithubConfigured(config)) return [];
     const specs = githubToolSpecs();
     const definitions: McpToolDefinition[] = [];
     for (const spec of specs) {
-      if (!githubModeAllows(config.permissionMode, spec.kind)) continue;
       if (!isToolListed(config.allowedTools, config.blockedTools, spec.name)) continue;
       definitions.push({
         name: spec.name,
@@ -1386,48 +1931,53 @@ export class GithubServer implements BuiltinMcpServer {
     args: Record<string, unknown>,
     options: { signal?: AbortSignal } = {},
   ): Promise<McpCallResult> {
+    const config = this.#getConfig();
     try {
-      const config = this.#getConfig();
       if (!config.enabled) return mcpError("GitHub 内置 MCP 服务器已停用");
-      if (!config.token) {
-        return mcpError(
-          this.#getSecretError?.()
-            ? "已保存的 GitHub 令牌无法解密，请先在 GitHub 子插件页重新填写并保存"
-            : "尚未配置 GitHub 令牌，请先在 GitHub 子插件页填写并保存",
-        );
+      if (!isGithubConfigured(config)) {
+        return mcpError(`${this.#missingReason(config)}，请先在 GitHub 子插件页填写并保存`);
       }
       const spec = githubToolSpecs().find((item) => item.name === name);
       if (!spec) return mcpError(`未知的 GitHub MCP 工具：${name}`);
-      if (!githubModeAllows(config.permissionMode, spec.kind)) {
-        return mcpError(`当前权限模式 ${config.permissionMode} 不允许调用 ${name}（${spec.kind}）`);
-      }
       if (!isToolListed(config.allowedTools, config.blockedTools, name)) {
         return mcpError(`工具 ${name} 已被 allowedTools / blockedTools 过滤`);
       }
-      const api = new GithubApi(config, this.#fetch, options?.signal);
+      // 先读本地权限范围 JSON 快速判断；不在范围内直接说明，不发远程请求。
+      const denied = checkGithubToolPermission(spec, config.permissionScope);
+      if (denied) return mcpError(denied);
+      // 权限由 GitHub App 的权限与安装范围决定；本地不再做 readonly/modify/full 拦截。
+      const api = new GithubApi(config, this.#fetch, options?.signal, this.#authCache);
       const result = await spec.handler(isRecord(args) ? args : {}, {
         config,
         api,
         fetch: this.#fetch,
         signal: options?.signal,
+        onPermissionScope: this.#onPermissionScope,
       });
       return mcpSuccess(result);
     } catch (error) {
+      // 远程拒绝了本地 JSON 认为允许的权限：说明权限发生变动，自动重新向 GitHub 同步后再判断。
+      if (error instanceof GithubApiError && error.code === "permission") {
+        return await this.#handlePermissionDenied(name, error, options?.signal);
+      }
       return mcpError(errorMessage(error));
     }
   }
 
-  async testConnection(signal?: AbortSignal): Promise<{ ok: boolean; detail?: string; error?: string }> {
+  async testConnection(signal?: AbortSignal): Promise<{ ok: boolean; detail?: string; error?: string; scope?: GithubPermissionScope }> {
     const config = this.#getConfig();
     if (!config.enabled) return { ok: false, error: "子插件已停用" };
-    if (!config.token) return { ok: false, error: "请先填写并保存 GitHub 令牌" };
+    if (!isGithubConfigured(config)) return { ok: false, error: `${this.#missingReason(config)}，请在 GitHub 子插件页填写并保存` };
     try {
-      const api = new GithubApi(config, this.#fetch, signal);
-      const user = await api.request("GET", "/user");
-      const login = typeof user?.login === "string" ? user.login : "未知用户";
+      const api = new GithubApi(config, this.#fetch, signal, this.#authCache);
+      const app = await api.request("GET", "/app", { auth: "app" });
+      const scope = await api.discoverPermissionScope();
+      const installation = await api.testInstallation(false);
+      const name = typeof app?.slug === "string" && app.slug ? `@${app.slug}` : typeof app?.name === "string" && app.name ? app.name : config.appId;
       return {
         ok: true,
-        detail: `已认证为 ${login}${user?.name ? `（${user.name}）` : ""} · ${config.apiUrl}`,
+        detail: `已认证 GitHub App ${name}（App ID ${config.appId}）· ${installation.detail} · ${summarizePermissionScope(scope)} · ${config.apiUrl}`,
+        scope,
       };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };

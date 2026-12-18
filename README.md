@@ -5,7 +5,7 @@
 - `sub/github`：GitHub MCP 服务器（GitHub REST API）
 - `sub/gitlab`：GitLab MCP 服务器（GitLab REST API v4）
 
-父插件负责 MCP 客户端连接、工具命名与权限映射、设置页与状态；子插件各自维护令牌、实例地址、权限模式、项目白名单和工具清单，通过父插件公开的 `mcp` 服务注册为内置服务器。所有代码只使用 Node 内置模块，不需要安装第三方运行时依赖。
+父插件负责 MCP 客户端连接、工具命名与权限映射、设置页与状态；子插件各自维护认证凭据（GitHub App ID + 私钥 / GitLab 令牌）、实例地址、权限配置、仓库/项目白名单和工具清单，通过父插件公开的 `mcp` 服务注册为内置服务器。所有代码只使用 Node 内置模块，不需要安装第三方运行时依赖。
 
 ## 安装/启用
 
@@ -24,7 +24,7 @@ plugins/mcp/
 在控制台「插件管理」启用 **MCP 服务器**，其下会自动加载 **GitHub MCP** 与 **GitLab MCP** 两个子插件。每个插件有独立设置页：
 
 - `/plugins/mcp/`：服务器状态、已注册工具、外部服务器 JSON 配置
-- `/plugins/mcp/github/`：GitHub 令牌、API 地址、权限模式、仓库白名单、工具清单
+- `/plugins/mcp/github/`：GitHub App ID、私钥、安装 ID、API 地址、仓库白名单、工具清单；点击「测试连接」会同步 GitHub App 安装权限范围到本地 `permissionScope` JSON
 - `/plugins/mcp/gitlab/`：GitLab 令牌、实例地址、权限模式、项目白名单、工具清单
 
 ## 外部 MCP 服务器
@@ -128,15 +128,16 @@ node proxy/server.ts
 
 ## 内置子插件
 
-- [GitHub MCP](sub/github/README.md)：25 个工具（15 只读、9 写入、1 删除），支持 GitHub.com 与 GitHub Enterprise Server，参考官方 `github/github-mcp-server` 工具划分。
+- [GitHub MCP](sub/github/README.md)：27 个工具（16 只读、10 写入、1 删除，含 `create_repository` 创建仓库与 `sync_permissions` 主动同步权限范围），通过 GitHub App（App ID + 私钥）认证，支持 GitHub.com 与 GitHub Enterprise Server，参考官方 `github/github-mcp-server` 工具划分；仓库权限由 GitHub App 的权限与安装范围决定，本地不再设置权限模式。
 - [GitLab MCP](sub/gitlab/README.md)：29 个工具（16 只读、11 写入、2 删除），支持 gitlab.com 与自建实例，参考 `zereight/gitlab-mcp` 等成熟实现；不传 `ref` 时自动使用项目默认分支。
 
 两者共同约定：
 
-- **令牌由各自子插件自己管理并加密保存**：主插件不接触、不保存、也不提供统一密钥管理。每个内置子插件使用 AES-256-GCM 把令牌加密成 `tokenEnc` 写入自己的 `data/config.json`，32 字节随机密钥保存在同一子插件的 `data/secret.key.json`；设置页不回传明文令牌。旧版明文 `token` 字段会在加载时自动迁移为密文并移除。
-- 两个内置子插件的密钥文件互相独立；备份/迁移时需同时保留对应子插件的 `data/config.json` 与 `data/secret.key.json`。密钥文件缺失或损坏时不会生成新密钥覆盖旧密文，而是在状态与日志中提示重新填写令牌；重新保存令牌时会恢复。
-- 未填写令牌（或无法解密）时不暴露工具。父插件设置页里外部服务器的 `env` / `headers` 仍以 `••••••` 回显并在保存时保持原值，这不涉及内置 GitHub/GitLab 令牌。
-- 权限模式 `readonly` → `modify`（禁止删除）→ `full`（开放删除工具）。
+- **凭据由各自子插件自己管理并加密保存**：主插件不接触、不保存、也不提供统一密钥管理。GitLab 令牌加密为 `tokenEnc`，GitHub App 私钥加密为 `privateKeyEnc`，均使用 AES-256-GCM 写入各自子插件的 `data/config.json`；32 字节随机密钥保存在同一子插件的 `data/secret.key.json`。设置页不回传明文凭据。
+- GitHub 子插件使用 App ID 签发 RS256 JWT，换取并缓存 GitHub App 安装访问令牌（401 时刷新重试一次）；未填写安装 ID 时按仓库自动发现安装。点击「测试连接」会向 GitHub 询问安装权限范围并写入本地 `data/config.json` 的 `permissionScope`，后续调用先读本地 JSON 快速判断，权限不足直接说明缺少的权限；若远程拒绝了本地 JSON 认为允许的权限，会自动重新同步权限范围并回写 JSON；Agent 也可主动调用 `sync_permissions` 工具执行一次远程权限同步并更新本地 JSON。旧版 GitHub `token` / `tokenEnc` / `permissionMode` 配置在加载时清理；旧版 GitLab 明文 `token` 会迁移为密文并移除。
+- 两个内置子插件的密钥文件互相独立；备份/迁移时需同时保留对应子插件的 `data/config.json` 与 `data/secret.key.json`。密钥文件缺失或损坏时不会生成新密钥覆盖旧密文，而是在状态与日志中提示重新填写凭据；重新保存凭据时会恢复。
+- 未填写凭据（或无法解密）时不暴露工具。父插件设置页里外部服务器的 `env` / `headers` 仍以 `••••••` 回显并在保存时保持原值，这不涉及内置 GitHub/GitLab 凭据。
+- GitLab 仍支持本地权限模式 `readonly` → `modify`（禁止删除）→ `full`（开放删除工具）；GitHub 的读写权限由 GitHub App 侧配置决定。
 - 仓库/项目白名单与黑名单在发起 HTTP 请求前拦截。
 - 返回结果只保留常用字段并限制大文件、二进制、超长 diff 与日志。
 
@@ -158,7 +159,7 @@ npm run check
 npm test
 ```
 
-测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件令牌加密保存/旧明文迁移/清除/密钥缺失恢复、局域网 MCP 代理（OpenCode 配置读取、鉴权、发现元工具、调用转发、上游失败隔离）与代理客户端配置校验。
+测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub App 认证（RS256 JWT 验签、安装令牌换取与缓存、401 重试、安装自动发现）、GitHub 创建仓库（个人/组织/指定组织与仓库策略）、权限范围 JSON 预检、远程拒绝后的自动重新同步与 `sync_permissions` 主动同步、GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件凭据加密保存/旧配置清理/清除/密钥缺失恢复、局域网 MCP 代理（OpenCode 配置读取、鉴权、发现元工具、调用转发、上游失败隔离）与代理客户端配置校验。
 
 ## 许可证
 
