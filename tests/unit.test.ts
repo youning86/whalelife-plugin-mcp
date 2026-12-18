@@ -77,9 +77,10 @@ test("parsePluginConfig 收集非法条目；strict 时抛出；拒绝数组根�
 });
 
 test("内置服务器保留 id 检查", () => {
-  assert.deepEqual([...RESERVED_SERVER_IDS], ["github", "gitlab"]);
+  assert.deepEqual([...RESERVED_SERVER_IDS], ["github", "gitlab", "lan"]);
   assert.equal(isReservedServerId("github"), true);
   assert.equal(isReservedServerId(" GitHub "), true);
+  assert.equal(isReservedServerId("lan"), true);
   assert.equal(isReservedServerId("github-remote"), false);
 });
 

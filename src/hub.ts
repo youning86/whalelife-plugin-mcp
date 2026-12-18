@@ -85,6 +85,8 @@ export type HubOptions = {
   logger: Logger;
   createClient?: CreateClient;
   initialErrors?: string[];
+  /** 由父插件内置功能（例如局域网 MCP 代理客户端）注入的额外服务器，不写入外部 servers 配置。 */
+  extraServers?: McpServerConfig[];
 };
 
 type BuiltinEntry = {
@@ -178,6 +180,7 @@ export class McpHub {
   #logger: Logger;
   #createClient: CreateClient;
   #config: McpPluginConfig;
+  #extraServers: McpServerConfig[];
   #configErrors: string[];
   #builtins = new Map<string, BuiltinEntry>();
   #externals = new Map<string, ExternalEntry>();
@@ -194,6 +197,7 @@ export class McpHub {
     this.#logger = options.logger;
     this.#createClient = options.createClient ?? ((config, handlers) => createMcpClient(config, handlers));
     this.#config = options.config;
+    this.#extraServers = options.extraServers ? [...options.extraServers] : [];
     this.#configErrors = options.initialErrors ? [...options.initialErrors] : [];
     this.#buildExternals();
   }
@@ -262,12 +266,27 @@ export class McpHub {
       }
       map.set(config.id, entry);
     }
+    // 内置功能注入的额外服务器（如局域网 MCP 代理）优先于同名的手工外部配置。
+    for (const config of this.#extraServers) {
+      map.set(config.id, {
+        id: config.id,
+        name: config.name || config.id,
+        config,
+        tools: [],
+        state: config.enabled ? "connecting" : "disabled",
+        generation: 0,
+      });
+    }
     this.#externals = map;
   }
 
-  async applyExternalConfig(config: McpPluginConfig): Promise<void> {
+  async applyExternalConfig(
+    config: McpPluginConfig,
+    options: { extraServers?: McpServerConfig[] } = {},
+  ): Promise<void> {
     const run = this.#configChain.then(async () => {
       this.#config = config;
+      if (options.extraServers !== undefined) this.#extraServers = [...options.extraServers];
       this.#configErrors = [];
       const old = [...this.#externals.values()];
       this.#externals = new Map();
@@ -295,6 +314,10 @@ export class McpHub {
     });
     this.#configChain = run.catch(() => undefined);
     return run;
+  }
+
+  async setExtraServers(servers: McpServerConfig[]): Promise<void> {
+    await this.applyExternalConfig(this.#config, { extraServers: servers });
   }
 
   registerBuiltin(server: BuiltinMcpServer): () => void {

@@ -47,7 +47,7 @@ const MAX_RESULT = 500_000;
 const DANGER_VALUES = new Set<McpDanger>(["auto", "safe", "ask", "full"]);
 
 /** 内置子插件服务器占用的 ID；外部服务器配置不能与它们重名。 */
-export const RESERVED_SERVER_IDS: readonly string[] = ["github", "gitlab"];
+export const RESERVED_SERVER_IDS: readonly string[] = ["github", "gitlab", "lan"];
 export function isReservedServerId(id: string): boolean {
   return RESERVED_SERVER_IDS.includes(id.trim().toLowerCase());
 }

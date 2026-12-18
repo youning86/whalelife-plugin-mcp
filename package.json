@@ -9,6 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "proxy": "node proxy/server.ts",
     "test": "node --test --test-concurrency=1 tests/*.test.ts sub/*/tests/*.test.ts",
     "check": "tsc --noEmit"
   },

@@ -206,6 +206,75 @@ test("外部 stdio 服务器：等待就绪、注册工具、调用与取消、�
   assert.equal(t.entries.size, 0);
 });
 
+test("额外服务器（局域网代理客户端）：不改写外部 servers 配置、独立注册工具、可更新与关闭", async () => {
+  const t = toolSink();
+  const holders: any[] = [];
+  const createClient = (_config: any, handlers: any) => {
+    holders.push(handlers);
+    return {
+      serverInfo: { name: "whalelife-mcp-proxy", version: "0.1.0" },
+      protocolVersion: "2025-06-18",
+      async connect() {},
+      async listTools() {
+        return [
+          { name: "audio__transcribe", description: "转写音频", annotations: { readOnlyHint: true } },
+          { name: "comfy__generate", description: "生成图片", annotations: { readOnlyHint: false } },
+        ];
+      },
+      async callTool(name: string, args: unknown) {
+        return { content: [{ type: "text", text: `lan:${name}:${JSON.stringify(args)}` }], isError: false };
+      },
+      async close() {},
+    };
+  };
+  const extra = normalizeServerConfig({
+    id: "lan",
+    name: "局域网 MCP 代理",
+    transport: "http",
+    url: "http://192.168.1.11:8790/mcp",
+    headers: { Authorization: "Bearer top-secret-key" },
+    timeoutSeconds: 60,
+    connectTimeoutSeconds: 5,
+  });
+  const hub = new McpHub({
+    config: { servers: [] },
+    extraServers: [extra],
+    tools: t.sink,
+    logger: silentLogger,
+    createClient,
+  });
+  hub.start();
+  await hub.waitForIdle();
+
+  let snap = await hub.snapshot();
+  const lan = snap.servers.find((server) => server.id === "lan");
+  assert.ok(lan);
+  assert.equal(lan.source, "external");
+  assert.equal(lan.name, "局域网 MCP 代理");
+  assert.equal(lan.state, "ready");
+  assert.equal(lan.toolCount, 2);
+  assert.deepEqual([...t.entries.keys()].sort(), ["mcp__lan__audio_transcribe", "mcp__lan__comfy_generate"]);
+  assert.equal(t.entries.get("mcp__lan__audio_transcribe")!.danger, "safe");
+  assert.equal(t.entries.get("mcp__lan__comfy_generate")!.danger, "ask");
+  assert.equal(await t.entries.get("mcp__lan__audio_transcribe")!.run({ file: "a.wav" }, {}), 'lan:audio__transcribe:{"file":"a.wav"}');
+  assert.deepEqual(hub.rawServers(), [], "代理连接不写入用户外部服务器列表");
+  assert.deepEqual(snap.config.servers, [], "快照外部配置不包含代理密钥");
+  assert.equal(JSON.stringify(snap).includes("top-secret-key"), false);
+
+  // 保存外部服务器配置不会丢掉额外服务器
+  await hub.applyExternalConfig({ servers: [] });
+  await hub.waitForIdle();
+  assert.ok((await hub.snapshot()).servers.some((server) => server.id === "lan" && server.state === "ready"));
+
+  // 更新代理配置为空（页面停用代理）：旧工具被卸载
+  await hub.setExtraServers([]);
+  await hub.waitForIdle();
+  snap = await hub.snapshot();
+  assert.equal(snap.servers.some((server) => server.id === "lan"), false);
+  assert.equal(t.entries.size, 0);
+  await hub.close();
+});
+
 test("外部服务器：注册失败不阻断其它工具、断线回调更新状态、连接报错入快照", async () => {
   const t = toolSink();
   // 先占住一个会导致冲突的工具名。

@@ -98,6 +98,34 @@ mcp__<服务器 id>__<工具名>
 - 工具执行失败（MCP `isError`、连接断开、超时、取消）返回 `{"ok": false, "error": "..."}` 文本，不会抛异常导致插件被切割。
 - 同一时间只注册当前就绪服务器的工具；配置变化或服务器断开会自动卸载对应工具并中止相关调用。
 
+## 局域网 MCP 代理
+
+当本机上有多个本地 MCP 服务，希望给内网其他机器上的 WhaleLife 使用时，可运行仓库自带的代理（`proxy/server.ts`）：
+
+```sh
+node proxy/server.ts
+```
+
+首次运行会生成 `~/.config/whalelife-mcp-proxy/config.json`，默认监听 `0.0.0.0:8790` 并打印内网地址与访问密钥；默认自动读取 `~/.config/opencode/opencode.json` 里的本地 stdio MCP 服务，也可以通过 `--include` / `--exclude` / 配置文件 `servers` 增删。代理仅使用 Node 内置模块，需 Node.js 24+。
+
+在**远端 WhaleLife** 的「MCP 服务器」设置页（`/plugins/mcp/`）的「局域网 MCP 代理」区域，只需填写：
+
+- IP / 域名（如 `192.168.1.11`，可带 `https://` 前缀）
+- 端口（默认 `8790`）
+- 访问密钥（代理启动时打印/写入代理配置文件的密钥）
+
+保存后插件会自动连接代理并注册 3 个发现/调用工具，机器人即可自行发现与调用本机服务：
+
+| WL 工具名 | 作用 |
+| --- | --- |
+| `mcp__lan__proxy_list_services` | 只读：列出代理当前可用的服务、状态和工具数量 |
+| `mcp__lan__proxy_list_tools` | 只读：查看某个服务的工具名、说明和参数 JSON Schema（支持 `query`、`limit`） |
+| `mcp__lan__proxy_call_tool` | 写工具：按 `{ service, tool, arguments }` 调用上游工具 |
+
+代理端点：`POST /mcp`（`Authorization: Bearer <密钥>`，Streamable HTTP / JSON-RPC 2.0）、`GET /api/services`（鉴权，查看服务状态）、`GET /health`。默认 `discover` 模式不会把上游几十上百个工具一次性铺进模型上下文；代理配置文件里设置 `"mode": "all"` 可改为平铺全部工具。代理机器仅需在可信内网开放端口，并建议用防火墙限制来源；详见 [proxy/README.md](proxy/README.md)。
+
+远端插件把代理配置保存在 `data/config.json` 的 `lanProxy` 字段（`enabled`、`host`、`port`、`key`），设置页不回传明文密钥；手动复制更新插件时保留 `data/config.json` 即可。
+
 ## 内置子插件
 
 - [GitHub MCP](sub/github/README.md)：25 个工具（15 只读、9 写入、1 删除），支持 GitHub.com 与 GitHub Enterprise Server，参考官方 `github/github-mcp-server` 工具划分。
@@ -130,7 +158,7 @@ npm run check
 npm test
 ```
 
-测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件令牌加密保存/旧明文迁移/清除/密钥缺失恢复。
+测试覆盖：MCP 客户端（stdio / Streamable HTTP / SSE，含分页、超时、取消、会话失效重连、SSE 服务器 ping）、父插件工具注册/冲突/断线重连/配置脱敏、GitHub/GitLab 工具暴露策略、请求构造、响应裁剪、白名单拦截与写工具校验、内置子插件令牌加密保存/旧明文迁移/清除/密钥缺失恢复、局域网 MCP 代理（OpenCode 配置读取、鉴权、发现元工具、调用转发、上游失败隔离）与代理客户端配置校验。
 
 ## 许可证
 
